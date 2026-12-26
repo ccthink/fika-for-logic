@@ -1,12 +1,12 @@
 #!/bin/sh
-# Builds "I See Logic Pro.app" beside this script, with the theme library inside.
+# Builds "Fika for Logic.app" beside this script, with the theme library inside.
 # VERSION sets the app version, for example VERSION=1.0.0 app/build.sh.
 cd "$(dirname "$0")" || exit 1
 ../theme/build.sh || exit 1
-app='I See Logic Pro.app'
+app='Fika for Logic.app'
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-swiftc -parse-as-library -O -target arm64-apple-macos14 -import-objc-header ../theme/gray-rule.h \
+swiftc -parse-as-library -O -target arm64-apple-macos14 -import-objc-header bridge.h \
    -o "$app/Contents/MacOS/ISeeLogicPro" ISeeLogicPro.swift || exit 1
 cp ../theme/light-theme.dylib "$app/Contents/Resources/"
 # The strings files of each language, so that macOS shows the app in the user's language.
@@ -37,7 +37,7 @@ cat > "$app/Contents/Info.plist" <<EOF
    <key>CFBundleExecutable</key><string>ISeeLogicPro</string>
    <key>CFBundleIconFile</key><string>AppIcon</string>
    <key>CFBundleIdentifier</key><string>$domain</string>
-   <key>CFBundleName</key><string>I See Logic Pro</string>
+   <key>CFBundleName</key><string>Fika for Logic</string>
    <key>CFBundlePackageType</key><string>APPL</string>
    <key>CFBundleDevelopmentRegion</key><string>en</string>
    <key>CFBundleShortVersionString</key><string>${VERSION:-dev}</string>

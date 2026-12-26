@@ -4,6 +4,7 @@
 // override them. A tint is "r,g,b", and it multiplies the mapped grays.
 // LP_OUT and LP_DELAY enable the render test.
 #import <AppKit/AppKit.h>
+#import <QuartzCore/QuartzCore.h>
 #import <dlfcn.h>
 #import <execinfo.h>
 #import <mach-o/dyld.h>
@@ -13,6 +14,7 @@
 #import <objc/runtime.h>
 #import <sys/mman.h>
 #import "gray-rule.h"
+#import "watercolor.h"
 
 #define MAX_RANGES 256
 #define ADDRESS_MASK 0x0000ffffffffffffULL
@@ -52,6 +54,23 @@
 #define ASSETUTIL_PATH @"/usr/bin/assetutil"
 #define FIELD_DARK_MAX 0.5
 #define PLATTER_ALPHA 0.35
+// Paths below this size inside a region are notes and waveforms, which stay sharp.
+#define REGION_PAINT_HEIGHT 12
+#define REGION_PAINT_WIDTH 4
+// How much of the hue of a region the paint takes away at full strength.
+#define PIGMENT_MUTE 0.45
+// The rim where wet paint dries. A clip hides the outer half of each line.
+#define RIM_DARKEN 0.45
+#define RIM_WIDE 8
+#define RIM_WIDE_ALPHA 0.16
+#define RIM_THIN 3
+#define RIM_THIN_ALPHA 0.35
+// Points per tile, half the pixels of the tile, for a sharp picture on a Retina display.
+#define TILE_POINTS 256
+// Smaller windows, such as most plug-ins and dialogs, get no paper.
+#define PAPER_WINDOW_WIDTH 700
+#define PAPER_WINDOW_HEIGHT 300
+#define PAPER_LAYER_DEPTH 1000
 
 // A pale blue, because list text is black in this theme.
 static const CGFloat FOCUSED_ROW_COLOR[3] = { 0.72, 0.84, 0.96 };
@@ -76,6 +95,8 @@ static double accentDarken = ACCENT_DARKEN;
 // The color that multiplies each mapped gray. White gives no tint.
 static CGFloat tint[3] = { 1, 1, 1 };
 static BOOL isTinted = NO;
+// The strength of the paint and paper of the Fika look. 0 gives the plain light theme.
+static double paintStrength = 0;
 static NSAppearance *trueAqua;
 static CGColorSpaceRef srgbSpace;
 static NSString *outDir;
@@ -221,7 +242,7 @@ static CGFloat mapGray(CGFloat white, CGFloat alpha) {
  */
 static void tintGray(CGFloat white, CGFloat *rgb) {
    for (int i = 0; i < 3; i++) {
-      rgb[i] = white * tint[i];
+      rgb[i] = paintStrength > 0 ? inkOnPaper(white, tint[i], i) : white * tint[i];
    }
 }
 
@@ -248,7 +269,7 @@ static IMP origCalWhite, origDevWhite, origWhite, origGenWhite;
 static IMP origCalRGB, origDevRGB, origRGB, origSRGB;
 static IMP origBlack, origWhiteColor, origDarkGray, origLightGray, origGray;
 
-static char mappedKey, bevelKey, whiteKey;
+static char mappedKey, bevelKey, whiteKey, paperKey;
 static BOOL isOnBevel;
 static CGRect coloredBevel;
 static NSSet<NSString *> *singleAppearanceNames;
@@ -257,6 +278,7 @@ static IMP origCGColor, origAppearanceNamed, origAppSetAppearance;
 static IMP origTooltipLabel, origTooltipValue, origTooltipRightValue;
 static IMP origAdjustDarkText, origSetCaretColor, origSetTypingAttributes;
 static IMP origNibDecode, origAppearanceDecode, origHeaderDraw, origToolbarImage, origButtonImage;
+static IMP origFont, origFontWeight, origBoldFont;
 static IMP origOrderWindow, origClipBackground, origFieldBackground, origCellBackground, origPlatterLayout;
 static NSColor *scaledControlBackground;
 static Ivar toolbarOnColor;
@@ -953,6 +975,79 @@ static void interposeThreePart(NSRect frame, NSImage *start, NSImage *center, NS
    NSDrawThreePartImage(frame, start, center, end, vertical, op, fraction, flipped);
 }
 
+static void freePixels(void *info, const void *data, size_t size) {
+   free((void *)data);
+}
+
+/**
+ * Makes an image from the pixels of the paint engine. The image frees the pixels.
+ *
+ * @param px uint8_t * - premultiplied RGBA pixels, or NULL
+ * @param width size_t - the width in pixels
+ * @param height size_t - the height in pixels
+ * @return CGImageRef - a retained image, or NULL
+ */
+static CGImageRef createPaintImage(uint8_t *px, size_t width, size_t height) {
+   CGDataProviderRef data = px ? CGDataProviderCreateWithData(NULL, px, width * height * 4, freePixels) : NULL;
+   CGImageRef image;
+
+   if (!data) {
+      return NULL;
+   }
+   image = CGImageCreate(width, height, 8, 32, width * 4, srgbSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast, data, NULL, true, kCGRenderingIntentDefault);
+   CGDataProviderRelease(data);
+   return image;
+}
+
+/**
+ * Paints a watercolor wash inside a region that Logic has drawn. The hue softens, the pigment
+ * gathers in pools, and the rim dries dark. The region keeps its exact shape, because its edges
+ * show the timing of the music.
+ *
+ * @param ctx CGContextRef - the drawing context
+ * @param path CGPathRef - the outline of the region
+ * @param fill const CGFloat * - the red, green and blue of the region
+ */
+static void paintRegion(CGContextRef ctx, CGPathRef path, const CGFloat *fill) {
+   static CGImageRef wash;
+   static dispatch_once_t once;
+   CGRect box = CGPathGetBoundingBox(path);
+   CGFloat mute[4] = { 0.5, 0.5, 0.5, PIGMENT_MUTE * paintStrength };
+   CGFloat rim[4] = { fill[0] * RIM_DARKEN, fill[1] * RIM_DARKEN, fill[2] * RIM_DARKEN, RIM_WIDE_ALPHA * paintStrength };
+   CGColorRef color;
+
+   if (box.size.height < REGION_PAINT_HEIGHT || box.size.width < REGION_PAINT_WIDTH) {
+      return;
+   }
+   dispatch_once(&once, ^{
+      wash = createPaintImage(createWash(paintStrength), WASH_SIZE, WASH_SIZE);
+   });
+   CGContextSaveGState(ctx);
+   CGContextBeginPath(ctx);
+   CGContextAddPath(ctx, path);
+   CGContextClip(ctx);
+   color = CGColorCreate(srgbSpace, mute);
+   CGContextSetBlendMode(ctx, kCGBlendModeSaturation);
+   CGContextSetFillColorWithColor(ctx, color);
+   CGContextFillRect(ctx, box);
+   CGColorRelease(color);
+   CGContextSetBlendMode(ctx, kCGBlendModeNormal);
+   if (wash) {
+      CGContextDrawTiledImage(ctx, CGRectMake(0, 0, TILE_POINTS, TILE_POINTS), wash);
+   }
+   CGContextSetLineDash(ctx, 0, NULL, 0);
+   for (int i = 0; i < 2; i++) {
+      rim[3] = (i == 0 ? RIM_WIDE_ALPHA : RIM_THIN_ALPHA) * paintStrength;
+      color = CGColorCreate(srgbSpace, rim);
+      CGContextSetStrokeColorWithColor(ctx, color);
+      CGContextSetLineWidth(ctx, i == 0 ? RIM_WIDE : RIM_THIN);
+      CGContextAddPath(ctx, path);
+      CGContextStrokePath(ctx);
+      CGColorRelease(color);
+   }
+   CGContextRestoreGState(ctx);
+}
+
 /**
  * Draws a path. CRegionUI::colorOfOutline() returns a fixed black, so no color hook sees the
  * region outline. The region draw functions reach this call through GC::drawPath and
@@ -977,13 +1072,21 @@ static void interposeDrawPath(CGContextRef ctx, CGPathDrawingMode mode) {
    if (count == 4) {
       const CGFloat *c = CGColorGetComponents(fill);
       CGFloat values[4] = { c[0] * REGION_OUTLINE_DARKEN, c[1] * REGION_OUTLINE_DARKEN, c[2] * REGION_OUTLINE_DARKEN, c[3] };
+      CGFloat pigment[3] = { c[0], c[1], c[2] };
       CGColorRef outline = CGColorCreate(srgbSpace, values);
+      BOOL isOutline = mode != kCGPathFill && mode != kCGPathEOFill;
+      // Drawing ends the current path, so the paint needs a copy.
+      CGPathRef path = paintStrength > 0 && isOutline ? CGContextCopyPath(ctx) : NULL;
 
       CGContextSaveGState(ctx);
       CGContextSetStrokeColorWithColor(ctx, outline);
       CGContextDrawPath(ctx, mode);
       CGContextRestoreGState(ctx);
       CGColorRelease(outline);
+      if (path) {
+         paintRegion(ctx, path, pigment);
+         CGPathRelease(path);
+      }
       return;
    }
    CGContextDrawPath(ctx, mode);
@@ -1274,6 +1377,86 @@ static void hookButtonImage(NSButtonCell *cell, SEL sel, NSImage *image, NSRect 
    ((void (*)(id, SEL, NSImage *, NSRect, NSView *))origButtonImage)(cell, sel, isActive ? whiteGlyph(image) : image, frame, view);
 }
 
+/**
+ * Returns the rounded version of a system font. It has almost the same widths, so labels fit.
+ *
+ * @param font NSFont * - the system font
+ * @return NSFont * - the rounded font, or the same font if there is none
+ */
+static NSFont *roundedFont(NSFont *font) {
+   NSFontDescriptor *rounded = [font.fontDescriptor fontDescriptorWithDesign:NSFontDescriptorSystemDesignRounded];
+
+   return (rounded ? [NSFont fontWithDescriptor:rounded size:font.pointSize] : nil) ?: font;
+}
+
+static NSFont *hookFont(id cls, SEL sel, CGFloat size) {
+   NSFont *font = ((NSFont *(*)(id, SEL, CGFloat))origFont)(cls, sel, size);
+
+   return isMappedCaller(__builtin_return_address(0)) ? roundedFont(font) : font;
+}
+
+static NSFont *hookBoldFont(id cls, SEL sel, CGFloat size) {
+   NSFont *font = ((NSFont *(*)(id, SEL, CGFloat))origBoldFont)(cls, sel, size);
+
+   return isMappedCaller(__builtin_return_address(0)) ? roundedFont(font) : font;
+}
+
+static NSFont *hookFontWeight(id cls, SEL sel, CGFloat size, NSFontWeight weight) {
+   NSFont *font = ((NSFont *(*)(id, SEL, CGFloat, NSFontWeight))origFontWeight)(cls, sel, size, weight);
+
+   return isMappedCaller(__builtin_return_address(0)) ? roundedFont(font) : font;
+}
+
+/**
+ * Makes a clear layer that covers a parent layer, follows its size and never animates.
+ *
+ * @param parent CALayer * - the layer to cover
+ * @return CALayer * - the new layer
+ */
+static CALayer *addPaperLayer(CALayer *parent) {
+   CALayer *layer = [CALayer layer];
+
+   layer.actions = @{ @"bounds": [NSNull null], @"position": [NSNull null], @"contents": [NSNull null] };
+   layer.frame = parent.bounds;
+   layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+   layer.zPosition = PAPER_LAYER_DEPTH;
+   [parent addSublayer:layer];
+   return layer;
+}
+
+/**
+ * Lays paper grain and soft corner washes over a large window. These are layers and not views,
+ * so they take no clicks. The display hardware mixes them, so a moving playhead costs no redraw.
+ *
+ * @param window NSWindow * - the window
+ */
+static void paintWindow(NSWindow *window) {
+   static CGImageRef bloom;
+   static NSColor *grain;
+   static dispatch_once_t once;
+   NSView *root = window.contentView.superview ?: window.contentView;
+   NSSize size = window.frame.size;
+
+   if (!root.layer || objc_getAssociatedObject(window, &paperKey) || size.width < PAPER_WINDOW_WIDTH || size.height < PAPER_WINDOW_HEIGHT) {
+      return;
+   }
+   if ([window isKindOfClass:[NSPanel class]] || [NSStringFromClass(window.class) containsString:@"Plug"]) {
+      return;
+   }
+   dispatch_once(&once, ^{
+      CGImageRef tile = createPaintImage(createGrain(paintStrength), GRAIN_SIZE, GRAIN_SIZE);
+
+      bloom = createPaintImage(createBloom(paintStrength), BLOOM_WIDTH, BLOOM_HEIGHT);
+      if (tile) {
+         grain = [NSColor colorWithPatternImage:[[NSImage alloc] initWithCGImage:tile size:NSMakeSize(TILE_POINTS, TILE_POINTS)]];
+         CGImageRelease(tile);
+      }
+   });
+   addPaperLayer(root.layer).contents = (__bridge id)bloom;
+   addPaperLayer(root.layer).backgroundColor = grain.CGColor;
+   objc_setAssociatedObject(window, &paperKey, @YES, OBJC_ASSOCIATION_RETAIN);
+}
+
 // The macOS 26 title bar is glass, which is white in Aqua and near black in DarkAqua. A
 // transparent title bar shows the window background. The main window uses the mapped
 // BackgroundViewControlbar color. The editor windows use the system windowBackgroundColor,
@@ -1287,6 +1470,9 @@ static void hookOrderWindow(NSWindow *window, SEL sel, NSWindowOrderingMode plac
       }
    }
    ((void (*)(id, SEL, NSWindowOrderingMode, NSInteger))origOrderWindow)(window, sel, place, other);
+   if (paintStrength > 0 && place != NSWindowOut && (window.styleMask & NSWindowStyleMaskTitled)) {
+      paintWindow(window);
+   }
 }
 
 // Legacy scroller tracks are transparent and show the clip view background. Some Logic scroll
@@ -1476,7 +1662,7 @@ static void parseTint(const char *text) {
 static void readTint(void) {
    NSString *stored = [[[NSUserDefaults alloc] initWithSuiteName:SETTINGS_DOMAIN] stringForKey:@"tint"];
 
-   parseTint(getenv("LP_TINT") ?: stored.UTF8String);
+   parseTint(getenv("LP_TINT") ?: stored.UTF8String ?: FIKA_TINT);
 }
 
 /**
@@ -1596,11 +1782,14 @@ __attribute__((constructor)) static void start(void) {
             @"Run with LP_DEBUG=1 for details, or start Logic Pro without the theme.",
             NSBundle.mainBundle.infoDictionary[@"CFBundleVersion"] ?: @"?", @TESTED_LOGIC_BUILD);
    }
-   grayGamma = readSetting("LP_GAMMA", @"gamma", grayGamma, GAMMA_MIN, GAMMA_MAX);
-   surfaceMax = readSetting("LP_SURFACE_MAX", @"surfaceMax", surfaceMax, SURFACE_MAX_MIN, 1);
-   textContrast = readSetting("LP_CONTRAST", @"contrast", TEXT_CONTRAST, TEXT_CONTRAST_MIN, TEXT_CONTRAST_MAX);
+   grayGamma = readSetting("LP_GAMMA", @"gamma", FIKA_GAMMA, GAMMA_MIN, GAMMA_MAX);
+   surfaceMax = readSetting("LP_SURFACE_MAX", @"surfaceMax", FIKA_SURFACE, SURFACE_MAX_MIN, 1);
+   textContrast = readSetting("LP_CONTRAST", @"contrast", FIKA_CONTRAST, TEXT_CONTRAST_MIN, TEXT_CONTRAST_MAX);
    accentDarken = ACCENT_DARKEN * pow(surfaceMax, ACCENT_SURFACE_POWER);
    readTint();
+   paintStrength = readSetting("LP_PAINT", @"paint", FIKA_PAINT, 0, 1);
+   // The ink is brown, so each mapped gray needs three components.
+   isTinted = isTinted || paintStrength > 0;
    srgbSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
    isClassic = readSetting("LP_CLASSIC", @"classic", 0, 0, 1) >= 0.5;
    if (isClassic) {
@@ -1665,6 +1854,11 @@ __attribute__((constructor)) static void start(void) {
    toolbarOnColor = class_getInstanceVariable(objc_getClass("_TtC5Logic17ToolbarButtonCell"), "onColor");
    origToolbarImage = swapInstanceMethod(objc_getClass("_TtC5Logic17ToolbarButtonCell"), @selector(drawImage:withFrame:inView:), (IMP)hookToolbarImage);
    origButtonImage = swapInstanceMethod([NSButtonCell class], @selector(drawImage:withFrame:inView:), (IMP)hookButtonImage);
+   if (paintStrength > 0) {
+      origFont = swapClassMethod([NSFont class], @selector(systemFontOfSize:), (IMP)hookFont);
+      origBoldFont = swapClassMethod([NSFont class], @selector(boldSystemFontOfSize:), (IMP)hookBoldFont);
+      origFontWeight = swapClassMethod([NSFont class], @selector(systemFontOfSize:weight:), (IMP)hookFontWeight);
+   }
    if (surfaceMax < 1 || isTinted) {
       origOrderWindow = swapInstanceMethod([NSWindow class], @selector(orderWindow:relativeTo:), (IMP)hookOrderWindow);
       scaledControlBackground = [NSColor colorWithSRGBRed:surfaceMax * tint[0] green:surfaceMax * tint[1] blue:surfaceMax * tint[2] alpha:1];

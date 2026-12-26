@@ -26,7 +26,7 @@
 // app/build.sh reads this line.
 #define TESTED_LOGIC_BUILD "7801.111.1"
 // The preferences domain of the launcher app, which is also its bundle identifier.
-#define SETTINGS_DOMAIN_NAME "io.github.karlingen.i-see-logic-pro"
+#define SETTINGS_DOMAIN_NAME "local.fika-for-logic"
 
 static inline double toLinear(double level) {
    return level <= 0.04045 ? level / 12.92 : pow((level + 0.055) / 1.055, 2.4);

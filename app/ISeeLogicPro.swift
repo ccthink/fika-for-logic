@@ -12,6 +12,7 @@ let GAMMA_RANGE = GAMMA_MIN...GAMMA_MAX
 let CONTRAST_RANGE = TEXT_CONTRAST_MIN...TEXT_CONTRAST_MAX
 let PRESET_MATCH = 0.005
 let CUSTOM = "Custom"
+let FIKA = "Fika"
 let CLASSIC = "Classic"
 let STOCK = "Stock"
 // The Logic Pro 12 grays of a track row and a selected track row, which the classic mode uses.
@@ -19,7 +20,7 @@ let CLASSIC_ROW = 0.341
 let CLASSIC_SELECTED_ROW = 0.45
 // Taller than 400: the contrast slider adds a fourth row, and the buttons at the bottom
 // must stay inside the window. (20.11.2026)
-let WINDOW_SIZE = CGSize(width: 720, height: 520)
+let WINDOW_SIZE = CGSize(width: 720, height: 560)
 let SIDEBAR_WIDTH = 190.0
 let HEADER_WIDTH = 290.0
 let ROW_HEIGHT = 34.0
@@ -111,8 +112,10 @@ let PRESET_KEY_PREFIX = "preset."
 let TINT_KEY_PREFIX = "tint."
 
 let NO_TINT = Tint(name: "None", red: 1, green: 1, blue: 1)
+let PAPER_TINT = Tint(name: "Paper", red: 1, green: 0.975, blue: 0.925)
 let TINTS = [
    NO_TINT,
+   PAPER_TINT,
    Tint(name: "Cool", red: 0.9, green: 0.94, blue: 1),
    Tint(name: "Mist", red: 0.89, green: 0.99, blue: 1),
    Tint(name: "Sage", red: 0.91, green: 1, blue: 0.91),
@@ -152,6 +155,8 @@ struct ThemeValues {
    /// The contrast secondary text keeps. Stock and Classic ignore it, as the theme does.
    let contrast: Double
    let tint: Tint
+   /// The strength of the paint. Above 0, dark levels are ink and not black.
+   let paint: Double
    // The classic mode keeps Logic Pro dark, without the sliders and the tint.
    let isClassic: Bool
    // Stock is Logic Pro without the theme, so the preview shows the stock grays.
@@ -183,6 +188,10 @@ struct ThemeValues {
    func tinted(_ white: Double) -> Color {
       if isClassic || isStock {
          return Color(white: white)
+      }
+      if paint > 0 {
+         return Color(red: inkOnPaper(white, tint.red, 0), green: inkOnPaper(white, tint.green, 1),
+            blue: inkOnPaper(white, tint.blue, 2))
       }
       return Color(red: white * tint.red, green: white * tint.green, blue: white * tint.blue)
    }
@@ -519,11 +528,13 @@ struct MockStrip: View {
 }
 
 struct ContentView: View {
-   @AppStorage("surfaceMax") var surfaceMax = 1.0
-   @AppStorage("gamma") var gamma = 0.75
+   @AppStorage("surfaceMax") var surfaceMax = FIKA_SURFACE
+   @AppStorage("gamma") var gamma = FIKA_GAMMA
    /// The contrast that secondary text keeps, 4.5 to 12. The theme reads it as "contrast".
-   @AppStorage("contrast") var contrast = TEXT_CONTRAST
-   @AppStorage("tint") var storedTint = NO_TINT.stored
+   @AppStorage("contrast") var contrast = FIKA_CONTRAST
+   @AppStorage("tint") var storedTint = PAPER_TINT.stored
+   /// The strength of the paint and paper, 0 to 1. The theme reads it as "paint".
+   @AppStorage("paint") var paint = FIKA_PAINT
    @AppStorage("classic") var isClassic = false
    /// True when the Stock row is selected: Logic Pro starts without the theme, as Apple ships it.
    @AppStorage("themeOff") var themeOff = false
@@ -540,6 +551,9 @@ struct ContentView: View {
    @State var updatePage: String?
 
    var presetName: String {
+      if paint > 0 {
+         return FIKA
+      }
       let match = PRESETS.first { (p) in
          return abs(p.surfaceMax - surfaceMax) < PRESET_MATCH && abs(p.gamma - gamma) < PRESET_MATCH
       }
@@ -553,7 +567,7 @@ struct ContentView: View {
 
    var theme: ThemeValues {
       return ThemeValues(surfaceMax: surfaceMax, gamma: gamma, contrast: contrast,
-                         tint: tint, isClassic: isClassic, isStock: themeOff)
+                         tint: tint, paint: paint, isClassic: isClassic, isStock: themeOff)
    }
 
    var previewLabel: String {
@@ -578,6 +592,15 @@ struct ContentView: View {
          set: { (name) in
             themeOff = name == STOCK
             isClassic = name == CLASSIC
+            if name == FIKA && paint == 0 {
+               surfaceMax = FIKA_SURFACE
+               gamma = FIKA_GAMMA
+               contrast = FIKA_CONTRAST
+               storedTint = PAPER_TINT.stored
+               paint = FIKA_PAINT
+            } else if name != FIKA && name != CLASSIC && name != STOCK {
+               paint = 0
+            }
             if let p = PRESETS.first(where: { (p) in return p.name == name }) {
                surfaceMax = p.surfaceMax
                gamma = p.gamma
@@ -591,6 +614,7 @@ struct ContentView: View {
 
       NavigationSplitView(columnVisibility: $columns) {
          List(selection: selection) {
+            presetRow(name: FIKA, summary: "Paint on paper", fill: theme.tinted(surfaceMax)).tag(FIKA)
             ForEach(PRESETS) { (p) in
                presetRow(name: p.name, summary: p.summary, fill: theme.tinted(p.surfaceMax)).tag(p.name)
             }
@@ -607,6 +631,7 @@ struct ContentView: View {
                .accessibilityElement(children: .ignore)
                .accessibilityLabel(previewLabel)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
+               sliderRow("Paint", value: $paint, range: 0...1, low: "None", high: "Wet", shown: percent(paint))
                sliderRow(localized("Lightness"), value: $surfaceMax, range: SURFACE_RANGE,
                   low: localized("Dark"), high: localized("Light"),
                   shown: percent(surfaceMax))
@@ -658,7 +683,7 @@ struct ContentView: View {
             }
          }
          .padding(20)
-         .navigationTitle("I See Logic Pro")
+         .navigationTitle("Fika for Logic")
       }
       // The countdown screen blocks only the mouse, so the keyboard and VoiceOver must not reach
       // the settings under it. Return would start Logic Pro and the arrow keys would change the preset.
@@ -944,7 +969,7 @@ struct LauncherApp: App {
    @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
    var body: some Scene {
-      Window("I See Logic Pro", id: "main") {
+      Window("Fika for Logic", id: "main") {
          ContentView()
       }
       .windowResizability(.contentSize)
