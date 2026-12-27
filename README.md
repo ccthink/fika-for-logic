@@ -2,6 +2,24 @@
 
 A watercolour look for Logic Pro on the Mac. It swaps the dark, computer-ish interface for paper, brush strokes and handwriting.
 
+# ⬇️ [Download Fika for Logic](https://github.com/ccthink/fika-for-logic/raw/main/download/Fika.for.Logic.zip)
+
+**You don't need to know any code.** Click the link above and ignore the list of files on this page.
+
+## How to install it
+
+**Check first:** you need a Mac with an M1 chip or newer, and Logic Pro 13.0.1, the version you buy once (not the Creator Studio subscription). To check, open Logic Pro and choose **Logic Pro > About Logic Pro**.
+
+1. **Download it** with the link above. Open the zip in your Downloads folder if it hasn't opened by itself.
+2. **Quit Logic Pro.** Save your work first.
+3. **Drag Fika for Logic into your Applications folder**, then double-click it.
+4. **Get past the warning.** Your Mac will say it can't check the app, because it isn't registered with Apple. Close the message, open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. You only do this once.
+5. **Click Start Logic Pro.** Try it on a copy of a project first.
+
+From then on, open Logic with the Fika icon whenever you want the paper look. Want normal Logic back? Quit, then open Logic Pro from its own icon.
+
+It has only been tested on one Mac, running macOS 27.2.1. The **Check for Updates** button looks at the project that this is based on, not at Fika.
+
 ![Six brush strokes on paper that swell and thin with the sound in them](docs/fika-strokes.png)
 
 *A test picture drawn by the brush in this project, with made-up sounds. It isn't a screenshot of Logic Pro.*
@@ -18,26 +36,9 @@ A watercolour look for Logic Pro on the Mac. It swaps the dark, computer-ish int
 
 Some parts, such as the Piano Roll and the Mixer, have only had a light recolouring.
 
-## What you need
+## Remove it
 
-- A Mac with Apple silicon (M1 or newer)
-- Logic Pro 13.0.1 in your Applications folder, bought once (not the Creator Studio subscription)
-
-It has only been tested on one Mac, with that version of Logic Pro and macOS 27.2.1.
-
-## Install it
-
-1. Download [Fika.for.Logic.zip](https://github.com/ccthink/fika-for-logic/raw/main/download/Fika.for.Logic.zip) and open it.
-2. Save your work and quit Logic Pro.
-3. Drag **Fika for Logic** into your Applications folder and open it.
-4. macOS warns you that it can't check the app, because it isn't registered with Apple. Close the warning, go to **System Settings > Privacy & Security**, scroll down to Security and click **Open Anyway**. You only do this once.
-5. Click **Start Logic Pro**. Try it on a copy of a project first.
-
-The **Check for Updates** button looks at the project that this is based on, not at Fika.
-
-## Go back
-
-Open Logic Pro from its own icon and it looks the way Apple made it. To remove Fika, put the app in the Trash.
+Put the app in the Trash. It doesn't change Logic Pro, so there's nothing else to undo.
 
 ## How it works
 
