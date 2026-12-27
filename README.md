@@ -27,7 +27,7 @@ It has only been tested on one Mac, with that version of Logic Pro and macOS 27.
 
 ## Install it
 
-1. Download `Fika.for.Logic.zip` from the [Releases page](../../releases/latest) and open it.
+1. Download [Fika.for.Logic.zip](https://github.com/ccthink/fika-for-logic/raw/main/download/Fika.for.Logic.zip) and open it.
 2. Save your work and quit Logic Pro.
 3. Drag **Fika for Logic** into your Applications folder and open it.
 4. macOS warns you that it can't check the app, because it isn't registered with Apple. Close the warning, go to **System Settings > Privacy & Security**, scroll down to Security and click **Open Anyway**. You only do this once.
