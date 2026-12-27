@@ -272,6 +272,120 @@ static inline Streak dryStreak(int index, double y0, double x1, double reach) {
    return (Streak){ y0 + (index + 0.2 + 0.6 * a) * STREAK_GAP, reach * (0.15 + 0.85 * b * b), 0.5 + 1.5 * c, 0.35 + 0.6 * a };
 }
 
+// The size of a tail mask in pixels.
+#define TAIL_WIDTH 480
+#define TAIL_HEIGHT 160
+#define TAIL_KINDS 6
+
+/**
+ * Makes the mask of the dry end of a brush stroke, the "flying white" of calligraphy. Opaque
+ * pixels take paint away. It grows from nothing at the left to bare paper between the last hairs.
+ *
+ * @param kind uint32_t - selects a pattern
+ * @return uint8_t * - TAIL_WIDTH by TAIL_HEIGHT RGBA pixels, which the caller must free
+ */
+static uint8_t *createTail(uint32_t kind) {
+   static const double none[3] = { 0, 0, 0 };
+   uint8_t *out = malloc(TAIL_WIDTH * TAIL_HEIGHT * 4);
+   uint32_t seed = 301 + kind * 17;
+
+   for (int y = 0; out && y < TAIL_HEIGHT; y++) {
+      double side = fabs(2.0 * (y + 0.5) / TAIL_HEIGHT - 1);
+
+      for (int x = 0; x < TAIL_WIDTH; x++) {
+         double t = (x + 0.5) / TAIL_WIDTH;
+         double hair = tileNoise(t * 2.4, y / 1.9, 512, seed) - 0.5, tuft = tileNoise(t * 1.7, y / 5.5, 512, seed + 5) - 0.5;
+         double level = hair * 3.1 + tuft * 2.9;
+         double wear = pow(t, 1.35) * 3 + pow(side, 5) * 0.8 * t;
+         double last = smoothRange(0.86, 1, t) * (1.1 + 1.6 * (tileNoise(t, y / 3.1, 512, seed + 9)));
+
+         putPixel(out + (y * TAIL_WIDTH + x) * 4, none, (1 - smoothRange(-0.5, 0.45, level + 1.95 - wear - last)) * smoothRange(0, 0.12, t));
+      }
+   }
+   return out;
+}
+
+/**
+ * Makes the outline of one stroke of a calligraphy brush inside a rectangle: a slanted start
+ * where the brush presses down, a nearly even body, and an end that lifts and narrows.
+ *
+ * @param x0 double - the left edge
+ * @param y0 double - one horizontal edge
+ * @param x1 double - the right edge
+ * @param y1 double - the other horizontal edge, larger than y0
+ * @param seeX0 double - the left limit of the visible area, which gets the detail
+ * @param seeX1 double - the right limit of the visible area
+ * @param scale double - 1 for a region, less for a small stroke
+ * @param slant int - 1 if the start leans right at y0, -1 if it leans right at y1
+ * @param hasStart int - 0 if the start of the region is out of view
+ * @param hasEnd int - 0 if the end of the region is out of view
+ * @param points double * - room for TORN_POINTS_MAX pairs
+ * @return int - the number of pairs
+ */
+static int strokeOutline(double x0, double y0, double x1, double y1, double seeX0, double seeX1, double scale, int slant, int hasStart, int hasEnd, double *points) {
+   double w = x1 - x0, high = (y1 - y0) / 2, middle = (y0 + y1) / 2, press = fmin(18 * scale, w * 0.35), lift = fmin(150 * scale, w * 0.3);
+   double from = fmin(x1, fmax(x0 + (hasStart ? press : 0), seeX0 - 20)), to = fmax(from, fmin(x1, seeX1 + 20)), step = fmax(3 * scale, (to - from) / 1500);
+   uint32_t seed = (uint32_t)(int)floor(y0) * 7u + 5u;
+   int count = 0, steps = (int)ceil((to - from) / step), arc = 18;
+
+   for (int side = -1; side <= 1; side += 2) {
+      for (int i = 0; i <= steps; i++) {
+         double x = side < 0 ? fmin(to, from + i * step) : fmax(from, to - i * step), near = x - x0, tail = fmax(0, (x - (x1 - lift)) / lift);
+         double slow = tileNoise(x / 170, 0.5, 4096, seed + (side > 0 ? 3 : 0)) - 0.5, rough = tileNoise(x / 9, 0.5, 4096, seed + (side > 0 ? 13 : 9)) - 0.5;
+         double half = high * (0.83 + 0.12 * slow);
+
+         half *= hasStart ? 1 + 0.15 * exp(-pow((near - press * 1.3) / (press * 1.1), 2)) : 1;
+         half *= hasEnd ? 1 - 0.36 * pow(tail, 1.7) : 1;
+         points[count * 2] = x;
+         points[count * 2 + 1] = fmin(y1, fmax(y0, middle + side * (fmin(high * 0.97, half) + rough * 1.5 * scale)));
+         count++;
+      }
+      // Around the start, from the second edge back to the first.
+      for (int i = 1; side > 0 && hasStart && from < x0 + press + 1 && i < arc; i++) {
+         double v = 1 - 2.0 * i / arc, edge = fmax(0, fabs(v) - 0.72) / 0.28, half = high * 0.9;
+
+         points[count * 2] = fmax(x0, x0 + press * (0.42 - 0.4 * v * slant + 0.3 * edge * edge + 0.05 * (tileNoise(i * 0.9, 0.5, 512, seed) - 0.5)));
+         points[count * 2 + 1] = middle + v * half;
+         count++;
+      }
+   }
+   return count;
+}
+
+/**
+ * Paints a pan knob as an enso, the open circle that a brush draws in one breath, with a dot of
+ * red paint at the value.
+ *
+ * @param width int - the width in pixels
+ * @param height int - the height in pixels
+ * @param hasRing int - whether to paint the circle
+ * @param hasDot int - whether to paint the dot
+ * @param angle double - the direction of the dot in radians, 0 to the right and growing downward
+ * @return uint8_t * - the pixels, which the caller must free
+ */
+static uint8_t *createEnso(int width, int height, int hasRing, int hasDot, double angle) {
+   static const double brown[3] = { 0.36, 0.29, 0.26 };
+   static const double red[3] = { 0.70, 0.24, 0.18 };
+   uint8_t *out = malloc((size_t)width * (size_t)height * 4);
+   double size = fmin(width, height), soft = 1.1 / size;
+
+   for (int y = 0; out && y < height; y++) {
+      for (int x = 0; x < width; x++) {
+         double u = (x + 0.5 - width / 2.0) / size, v = (y + 0.5 - height / 2.0) / size, far = hypot(u, v);
+         // 0 at the bottom and 1 after a full clockwise turn. The stroke leaves the bottom open.
+         double turn = fmod(atan2(-u, v) / (2 * M_PI) + 1, 1), t = (turn - 0.08) / 0.84;
+         double half = 0.066 - 0.036 * t, ring = t < 0 || t > 1 ? 0 : 1 - smoothRange(half - soft, half + soft, fabs(far - 0.37));
+         double dry = tileNoise(far * 90, t * 2.2, 512, 41) - 0.5;
+         double dot = hypot(u - 0.37 * cos(angle), v - 0.37 * sin(angle));
+
+         ring *= hasRing ? smoothRange(-0.5, 0.45, dry * 3 + 1.5 - 2 * pow(fmax(0, t), 1.6)) * (0.92 - 0.25 * t) : 0;
+         dot = hasDot ? 1 - smoothRange(0.092 - soft, 0.092 + soft, dot) : 0;
+         putPixel(out + (y * width + x) * 4, dot > 0.4 ? red : brown, fmax(ring, dot * 0.95));
+      }
+   }
+   return out;
+}
+
 /**
  * Paints a round drop of wet paint, the handle of a slider.
  *
@@ -335,6 +449,17 @@ static inline double coats(double pigment, double count) {
 
 #define DENSITY_MAX 2.0
 
+// Noise for a tile with fewer cells across than down, which gives long horizontal hairs.
+static inline double hairNoise(double u, double v, int across, int down, uint32_t seed) {
+   double x = u * across, sx, near, next;
+   int ix = (int)floor(x);
+
+   sx = smoothRange(0, 1, x - ix);
+   near = tileNoise(((ix % across) + across) % across + 0.0, v * down, down, seed);
+   next = tileNoise((ix + 1) % across + 0.0, v * down, down, seed);
+   return near * (1 - sx) + next * sx;
+}
+
 /**
  * Makes the thickness of the paint over a tile, from 0 to DENSITY_MAX coats as 0 to 255.
  *
@@ -346,10 +471,10 @@ static uint8_t *createDensity(void) {
    for (int y = 0; out && y < WASH_SIZE; y++) {
       for (int x = 0; x < WASH_SIZE; x++) {
          double u = (double)x / WASH_SIZE, v = (double)y / WASH_SIZE;
-         double bendX = cloudNoise(u, v, 6, 11) - 0.5, bendY = cloudNoise(u, v, 6, 29) - 0.5;
-         double pool = cloudNoise(u + bendX * 0.1, v + bendY * 0.1, 7, 47) - 0.5;
-         double bloom = exp(-pow((pool - 0.09) / 0.011, 2)), grit = tileNoise(u * 512, v * 512, 512, 71) - 0.5;
-         double level = 0.95 + pool * 1.9 + bloom * 0.09 + grit * 0.16;
+         double pool = cloudNoise(u, v, 5, 47) - 0.5, grit = tileNoise(u * 512, v * 512, 512, 71) - 0.5;
+         // Long thin noise along the stroke, the lines that the hairs of the brush leave.
+         double hair = hairNoise(u, v, 4, 512, 91) - 0.5, tuft = hairNoise(u, v, 3, 170, 97) - 0.5;
+         double level = 0.92 + pool * 0.95 + hair * 0.34 + tuft * 0.26 + grit * 0.13;
 
          out[y * WASH_SIZE + x] = (uint8_t)lround(fmin(DENSITY_MAX, fmax(0.42, level)) / DENSITY_MAX * 255);
       }

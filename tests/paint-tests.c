@@ -66,7 +66,39 @@ static void checkTorn(double x0, double w, double h) {
    check(isInside, "the outline stays in the box");
 }
 
+// The same checks for a calligraphy stroke, with and without its ends.
+static void checkStroke(double x0, double w, double h, int hasStart, int hasEnd) {
+   static double points[TORN_POINTS_MAX * 2];
+   int isInside = 1, count = strokeOutline(x0, 40, x0 + w, 40 + h, x0 + w / 2 - 700, x0 + w / 2 + 700, 1, 1, hasStart, hasEnd, points);
+
+   for (int i = 0; i < count; i++) {
+      isInside = isInside && points[i * 2] >= x0 - 0.01 && points[i * 2] <= x0 + w + 0.01 && points[i * 2 + 1] >= 40 && points[i * 2 + 1] <= 40 + h;
+   }
+   check(count > 4 && count <= TORN_POINTS_MAX, "the stroke fits the buffer");
+   check(isInside, "the stroke stays in the box");
+}
+
 int main(void) {
+   uint8_t *density = createDensity();
+   int inside = 0, across = 0;
+
+   for (int y = 0; y < WASH_SIZE; y++) {
+      for (int x = 0; x < WASH_SIZE; x++) {
+         int step = abs(density[y * WASH_SIZE + x] - density[y * WASH_SIZE + (x + 1) % WASH_SIZE]);
+
+         inside = x < WASH_SIZE - 1 && step > inside ? step : inside;
+         across = x == WASH_SIZE - 1 && step > across ? step : across;
+      }
+   }
+   printf("density steps: %d inside, %d at the seam\n", inside, across);
+   check(across <= inside, "the density tile has no seam");
+   free(density);
+   checkStroke(20, 250, 65, 1, 1);
+   checkStroke(20, 5, 12, 1, 1);
+   checkStroke(-100, 1348, 63, 0, 0);
+   checkStroke(-300, 90000, 400, 1, 1);
+   checkPicture(createTail(2), TAIL_WIDTH, TAIL_HEIGHT, 255, 0, "tail");
+   checkPicture(createEnso(50, 50, 1, 1, 0), 50, 50, 255, 0, "enso");
    checkTorn(20, 250, 65);
    checkTorn(20, 5, 12);
    checkTorn(-300, 90000, 400);

@@ -74,6 +74,17 @@
 #define REGION_ROUND 17
 // The longest dry streak at the end of a region, in points and as a share of the width.
 #define STREAK_REACH 46
+// The dry end and the wet start of a calligraphy stroke, in points at full size.
+#define STROKE_TAIL 230
+#define STROKE_TAIL_WIDTH 0.5
+#define STROKE_PRESS 70
+#define STROKE_PRESS_COATS 0.42
+#define STROKE_RIM 2.4
+#define STROKE_RIM_COATS 0.3
+// Logic cuts a region this far outside the visible area. A cut end is not the end of the region.
+#define VIEW_MARGIN 100
+#define SWATCH_SCALE 0.45
+#define SEAL_RED_MIN 1.7
 #define STREAK_WIDTH 0.28
 // A region outline has few curves. Waveforms have many.
 #define REGION_PATH_MAX 24
@@ -85,6 +96,7 @@
 #define BUTTON_COVERAGE_MIN 0.5
 #define BUTTON_CENTER_HALF 6
 #define BUTTON_DAB 22.0
+#define BUTTON_SEAL 20.0
 // Half the thickness of the line of a volume slider, as a share of the image height.
 #define STROKE_HALF 0.13
 #define TRACE_LINES_MAX 900
@@ -146,6 +158,7 @@ static double paintStrength = 0;
 // The paper behind the tracks. The torn rim of a region gets it if Logic filled the region first.
 static const CGFloat TRACK_PAPER[4] = { 0.951, 0.935, 0.894, 1 };
 static const double SLIDER_PIGMENT[3] = { 0.86, 0.60, 0.46 };
+static const double SEAL_PIGMENT[3] = { 0.85, 0.34, 0.27 };
 static const double SLIDER_LINE[3] = { 0.76, 0.70, 0.60 };
 static NSAppearance *trueAqua;
 static CGColorSpaceRef srgbSpace;
@@ -973,6 +986,80 @@ static void paintDab(CGContextRef ctx, CGRect box, const double *pigment, double
    lastShape = torn;
 }
 
+/**
+ * Paints one stroke of a calligraphy brush inside a rectangle: a slanted, wet start, hair lines
+ * along the body, and an end that runs dry.
+ *
+ * @param ctx CGContextRef - the drawing context
+ * @param box CGRect - the rectangle, which the paint never leaves
+ * @param pigment const double * - the pigment, see toPigment
+ * @param strength double - the number of coats
+ * @param scale double - 1 for a region, less for a small stroke
+ * @param hasStart BOOL - NO if the start is out of view
+ * @param hasEnd BOOL - NO if the end is out of view
+ */
+static void paintStroke(CGContextRef ctx, CGRect box, const double *pigment, double strength, double scale, BOOL hasStart, BOOL hasEnd) {
+   static CGImageRef tails[TAIL_KINDS];
+   double points[TORN_POINTS_MAX * 2];
+   CGRect seen = CGContextGetClipBoundingBox(ctx);
+   CGImageRef tile = dyedTile(pigment, strength);
+   CGMutablePathRef shape = CGPathCreateMutable();
+   CGFloat rim[4] = { coats(pigment[0], strength * STROKE_RIM_COATS), coats(pigment[1], strength * STROKE_RIM_COATS), coats(pigment[2], strength * STROKE_RIM_COATS), 1 };
+   CGColorRef color;
+   // In a flipped view the smaller y is at the top. The start leans right at the top.
+   int slant = CGContextGetCTM(ctx).d < 0 ? 1 : -1;
+   int count = strokeOutline(CGRectGetMinX(box), CGRectGetMinY(box), CGRectGetMaxX(box), CGRectGetMaxY(box), CGRectGetMinX(seen), CGRectGetMaxX(seen), scale, slant, hasStart, hasEnd, points);
+
+   CGPathMoveToPoint(shape, NULL, points[0], points[1]);
+   for (int i = 1; i < count; i++) {
+      CGPathAddLineToPoint(shape, NULL, points[i * 2], points[i * 2 + 1]);
+   }
+   CGPathCloseSubpath(shape);
+   CGContextSaveGState(ctx);
+   CGContextSetAlpha(ctx, 1);
+   CGContextBeginPath(ctx);
+   CGContextAddPath(ctx, shape);
+   CGContextClip(ctx);
+   CGContextSetBlendMode(ctx, kCGBlendModeMultiply);
+   // The stroke dries on its own layer, so that the dry end can take paint away again.
+   CGContextBeginTransparencyLayerWithRect(ctx, CGRectIntersection(box, seen), NULL);
+   if (tile) {
+      CGContextDrawTiledImage(ctx, CGRectMake(0, CGRectGetMinY(box), WASH_POINTS, WASH_POINTS), tile);
+   }
+   CGContextSetBlendMode(ctx, kCGBlendModeMultiply);
+   if (hasStart) {
+      double thick = strength * STROKE_PRESS_COATS;
+      CGFloat stops[8] = { coats(pigment[0], thick), coats(pigment[1], thick), coats(pigment[2], thick), 1, 1, 1, 1, 1 };
+      CGGradientRef wet = CGGradientCreateWithColorComponents(srgbSpace, stops, NULL, 2);
+
+      CGContextDrawLinearGradient(ctx, wet, CGPointMake(CGRectGetMinX(box), 0), CGPointMake(CGRectGetMinX(box) + STROKE_PRESS * scale, 0), 0);
+      CGGradientRelease(wet);
+   }
+   color = CGColorCreate(srgbSpace, rim);
+   CGContextSetStrokeColorWithColor(ctx, color);
+   CGContextSetLineDash(ctx, 0, NULL, 0);
+   CGContextSetLineJoin(ctx, kCGLineJoinRound);
+   CGContextSetLineWidth(ctx, STROKE_RIM * scale);
+   CGContextAddPath(ctx, shape);
+   CGContextStrokePath(ctx);
+   CGColorRelease(color);
+   if (hasEnd) {
+      // The pattern depends on the row and the end, so that it stays the same in each redraw.
+      uint32_t kind = hashCell((int)lround(CGRectGetMinY(box)), (int)lround(CGRectGetWidth(box)), 7) % TAIL_KINDS;
+      CGFloat width = fmin(STROKE_TAIL * scale, box.size.width * STROKE_TAIL_WIDTH);
+
+      tails[kind] = tails[kind] ?: createPaintImage(createTail(kind), TAIL_WIDTH, TAIL_HEIGHT);
+      CGContextSetBlendMode(ctx, kCGBlendModeDestinationOut);
+      if (tails[kind]) {
+         CGContextDrawImage(ctx, CGRectMake(CGRectGetMaxX(box) - width, CGRectGetMinY(box), width, box.size.height), tails[kind]);
+      }
+   }
+   CGContextEndTransparencyLayer(ctx);
+   CGContextRestoreGState(ctx);
+   CGPathRelease(lastShape);
+   lastShape = shape;
+}
+
 static void countElement(void *info, const CGPathElement *element) {
    *(int *)info += 1;
 }
@@ -1043,7 +1130,16 @@ static BOOL drawAsDab(CGContextRef ctx, CGPathDrawingMode mode, const CGFloat *f
       double rgb[3] = { fill[0], fill[1], fill[2] };
 
       toPigment(rgb, regionPigment);
-      paintDab(ctx, box, regionPigment, paintStrength * (isContentDark ? 1.15 : 2.3), tearOf(box), REGION_ROUND, fmin(STREAK_REACH, box.size.width * STREAK_WIDTH), isStroke ? path : NULL);
+      if (isStroke) {
+         paintDab(ctx, box, regionPigment, paintStrength * (isContentDark ? 1.15 : 2.3), tearOf(box), REGION_ROUND, fmin(STREAK_REACH, box.size.width * STREAK_WIDTH), path);
+      } else {
+         CGRect view = NSView.focusView ? NSView.focusView.visibleRect : CGRectZero;
+         BOOL isCutLeft = view.size.width > 0 && box.origin.x <= CGRectGetMinX(view) - VIEW_MARGIN + 2;
+         BOOL isCutRight = view.size.width > 0 && CGRectGetMaxX(box) >= CGRectGetMaxX(view) + VIEW_MARGIN - 2;
+
+         traceDraw(isCutLeft ? isCutRight ? "cut-both" : "cut-left" : isCutRight ? "cut-right" : "whole", view.size, (CGFloat[]){ box.origin.x, CGRectGetMaxX(box), view.origin.x, CGRectGetMaxX(view) });
+         paintStroke(ctx, box, regionPigment, paintStrength * (isContentDark ? 1.25 : 2.3), 1, !isCutLeft, !isCutRight);
+      }
       if (!isStroke) {
          painted[next] = box;
          next = (next + 1) % DAB_MEMORY;
@@ -1088,6 +1184,35 @@ static void recolorKnobPixel(uint8_t *px) {
 }
 
 /**
+ * Makes the ensō version of a pan knob. The white pointer of the knob gives the angle of the dot.
+ *
+ * @param px const uint8_t * - the RGBA pixels of the knob, top row first
+ * @param width size_t - the width in pixels
+ * @param height size_t - the height in pixels
+ * @param row size_t - the bytes in a row
+ * @return CGImageRef - a retained image
+ */
+static CGImageRef copyEnso(const uint8_t *px, size_t width, size_t height, size_t row) {
+   double sumX = 0, sumY = 0, white = 0;
+   size_t filled = 0;
+
+   for (size_t y = 0; y < height; y++) {
+      for (size_t x = 0; x < width; x++) {
+         const uint8_t *p = px + y * row + x * 4;
+
+         filled += p[3] > 40;
+         if (p[3] > 120 && p[0] * 10 >= p[3] * 8) {
+            sumX += (x + 0.5 - width / 2.0) * p[3];
+            sumY += (y + 0.5 - height / 2.0) * p[3];
+            white += p[3];
+         }
+      }
+   }
+   trace("knob %zux%zu filled=%zu white=%.0f at %.1f,%.1f", width, height, filled, white / 255, white > 0 ? sumX / white : 0, white > 0 ? sumY / white : 0);
+   return createPaintImage(createEnso((int)width, (int)height, filled * 3 > width * height, white > 0, atan2(sumY, sumX)), width, height);
+}
+
+/**
  * Copies a CGImage with translucent white pixels changed to black at the same opacity. The
  * slot style also mixes other pixels toward white, the well style fades them, the knob style
  * recolors the parts of a track header knob, and the thumb style makes white pixels solid.
@@ -1107,6 +1232,11 @@ static CGImageRef copyRecoloredImage(CGImageRef image, ImageStyle style) {
    }
    CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), image);
    px = CGBitmapContextGetData(ctx);
+   if (style == STYLE_KNOB && paintStrength > 0) {
+      result = copyEnso(px, width, height, CGBitmapContextGetBytesPerRow(ctx));
+      CGContextRelease(ctx);
+      return result;
+   }
    for (size_t i = 0; i < CGBitmapContextGetBytesPerRow(ctx) * height; i += 4) {
       uint8_t alpha = px[i + 3];
 
@@ -1271,7 +1401,7 @@ static CGImageRef copyPaintedPiece(CGImageRef image, ImageStyle *style, NSArray<
             double rgb[3] = { sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3] }, pigment[3];
 
             toPigment(rgb, pigment);
-            putPixel(p, pigment, p[3] / 255.0 * 0.55 * (1 - smoothRange(0.24, 0.42, far)));
+            putPixel(p, pigment, p[3] / 255.0 * 0.12 * (1 - smoothRange(0.24, 0.42, far)));
          }
       }
    }
@@ -1588,6 +1718,15 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
       if (side != 0 || isWide) {
          double x = isWide ? NSMidX(rect) : side > 0 ? NSMaxX(rect) + BUTTON_CENTER_HALF : NSMinX(rect) - BUTTON_CENTER_HALF;
 
+         if (rgb[0] > SEAL_RED_MIN * fmax(rgb[1], rgb[2])) {
+            CGRect seal = CGRectMake(x - BUTTON_SEAL / 2, NSMidY(rect) - BUTTON_SEAL / 2, BUTTON_SEAL, BUTTON_SEAL);
+
+            // Record is a red seal. The letter that follows inside it stays white.
+            paintDab(ctx, seal, SEAL_PIGMENT, 1.5, 1.6, 4, 0, NULL);
+            coloredBevel = deviceRect(seal);
+            isOnBevel = YES;
+            return YES;
+         }
          toPigment(rgb, pigment);
          paintDab(ctx, CGRectMake(x - BUTTON_DAB / 2, NSMidY(rect) - BUTTON_DAB / 2, BUTTON_DAB, BUTTON_DAB), pigment, 1.35, 2.6, BUTTON_DAB, 0, NULL);
       }
@@ -1596,11 +1735,12 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
    dab = objc_getAssociatedObject(rep, &iconKey);
    if (dab) {
       double rgb[3] = { dab[0].doubleValue, dab[1].doubleValue, dab[2].doubleValue }, pigment[3];
-      CGFloat size = fmin(rect.size.width, rect.size.height) * 0.98;
+      // A swatch of the brush in the color of the track. It takes the place of the glyph.
+      CGFloat high = fmin(28, fmin(rect.size.width, rect.size.height) * 1.1), wide = high * 1.3;
 
       toPigment(rgb, pigment);
-      paintDab(ctx, CGRectMake(NSMidX(rect) - size * 0.6, NSMidY(rect) - size / 2, size * 1.2, size), pigment, 1.1, 3.4, size, 0, NULL);
-      return NO;
+      paintStroke(ctx, CGRectMake(NSMidX(rect) - wide / 2, NSMidY(rect) - high / 2, wide, high), pigment, 1.15, SWATCH_SCALE, YES, YES);
+      return YES;
    }
    if (objc_getAssociatedObject(rep, &strokeKey)) {
       CGRect device = deviceRect(rect);
@@ -1644,8 +1784,8 @@ static BOOL hookRepDraw(NSImageRep *rep, SEL sel, NSRect rect, NSRect from, NSCo
       shown = tag == [NSNull null] ? rep : tag;
    }
    // Track icons come through NSImage, so the caller is AppKit.
-   // The drop of a slider is already painted.
-   if (paintStrength > 0 && shown == rep && !objc_getAssociatedObject(rep, &dropKey) && !objc_getAssociatedObject(rep, &strokeKey) && fmin(rep.size.width, rep.size.height) >= ICON_MIN && isSmall) {
+   // A replacement, such as the drop of a slider, is already painted.
+   if (paintStrength > 0 && shown == rep && !objc_getAssociatedObject(rep, &mappedKey) && fmin(rep.size.width, rep.size.height) >= ICON_MIN && isSmall) {
       id icon = objc_getAssociatedObject(rep, &iconTriedKey);
 
       if (!icon && isCalledFrom(trackHeaderDraw, (ImageRange){ 0, 0 })) {
