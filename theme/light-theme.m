@@ -97,13 +97,21 @@
 #define HAND_SIZE_MIN 10
 #define HAND_SIZE_MAX 40
 // Notes and names come right after their region, in the same context.
-#define REGION_PASS_SECONDS 0.06
+#define REGION_PASS_SECONDS 0.25
 #define LIGHT_MIN 0.55
 #define INK_COATS 3.4
+#define CATALOG_COATS 1.9
 #define HAIRLINE_MAX 1.3
 #define ICON_SPREAD_MIN 0.25
+#define ICON_MIN 14
+#define ICON_COLORED_MIN 0.25
 #define HAIRLINE_LENGTH 50
 #define HAIRLINE_ALPHA 0.38
+#define GRID_ALPHA 0.2
+// How much of the color of a folder stays in the paper behind its tracks.
+#define FOLDER_TINT 0.22
+#define FOLDER_SPREAD 0.022
+#define GHOST_ALPHA 0.4
 // Smaller windows, such as most plug-ins and dialogs, get no paper.
 #define PAPER_WINDOW_WIDTH 700
 #define PAPER_WINDOW_HEIGHT 300
@@ -112,7 +120,7 @@
 static const CGFloat FOCUSED_ROW_COLOR[3] = { 0.72, 0.84, 0.96 };
 
 typedef struct { uintptr_t start; uintptr_t end; } ImageRange;
-typedef enum { STYLE_PLAIN, STYLE_SLOT, STYLE_WELL, STYLE_KNOB, STYLE_THUMB, STYLE_WHITE, STYLE_BUTTON, STYLE_STROKE, STYLE_DROP } ImageStyle;
+typedef enum { STYLE_PLAIN, STYLE_SLOT, STYLE_WELL, STYLE_KNOB, STYLE_THUMB, STYLE_WHITE, STYLE_BUTTON, STYLE_STROKE, STYLE_DROP, STYLE_ICON } ImageStyle;
 
 static ImageRange logicRanges[MAX_RANGES];
 // The Logic Pro bundle path with a slash at the end. The app can have any file name.
@@ -309,7 +317,7 @@ static IMP origCalWhite, origDevWhite, origWhite, origGenWhite;
 static IMP origCalRGB, origDevRGB, origRGB, origSRGB;
 static IMP origBlack, origWhiteColor, origDarkGray, origLightGray, origGray;
 
-static char mappedKey, bevelKey, whiteKey, paperKey, dabKey, strokeKey, dropKey;
+static char mappedKey, bevelKey, whiteKey, paperKey, dabKey, strokeKey, dropKey, iconKey;
 static BOOL isOnBevel;
 static CGRect coloredBevel;
 static NSSet<NSString *> *singleAppearanceNames;
@@ -421,6 +429,17 @@ static CGColorRef copyMappedColor(CGColorRef color, NSString *name) {
          CGFloat values[4] = { 0, 0, 0, isText ? mapTextAlpha(level, labelAlpha, surfaceMax, grayGamma, textContrast) : labelAlpha };
 
          tintGray(white, values);
+         mapped = CGColorCreate(srgbSpace, values);
+      } else if (paintStrength > 0) {
+         // Screen colors, such as the blue of an active button, become two coats of paint. White
+         // glyphs stay readable on that.
+         double rgbIn[3] = { c[0], c[1], c[2] }, pigment[3];
+         CGFloat values[4] = { 0, 0, 0, c[3] };
+
+         toPigment(rgbIn, pigment);
+         for (int i = 0; i < 3; i++) {
+            values[i] = coats(pigment[i], CATALOG_COATS);
+         }
          mapped = CGColorCreate(srgbSpace, values);
       }
    }
@@ -718,19 +737,31 @@ static const char *symbolAt(uintptr_t address) {
    return symbols[low].name;
 }
 
-// Whether the call comes from the code that draws a region, such as its notes and its name.
-static BOOL isInRegionCode(void) {
+/**
+ * Returns whether one of the nearest Logic functions on the stack has a name.
+ *
+ * @param part const char * - a part of the name
+ * @param reach int - how many Logic functions to look at
+ * @return BOOL - YES if one of them has it
+ */
+static BOOL isCalledBy(const char *part, int reach) {
    void *frames[32];
-   int depth = backtrace(frames, 32);
+   int depth = backtrace(frames, 32), found = 0;
 
-   for (int i = 1; i < depth; i++) {
+   for (int i = 1; i < depth && found < reach; i++) {
       const char *name = symbolAt((uintptr_t)frames[i] & ADDRESS_MASK);
 
-      if (name && strstr(name, "CRegionUI")) {
+      if (name && strstr(name, part)) {
          return YES;
       }
+      found += name != NULL;
    }
    return NO;
+}
+
+// Whether the call comes from the code that draws a region, such as its notes and its name.
+static BOOL isInRegionCode(void) {
+   return isCalledBy("RegionUI", 32);
 }
 
 // Notes for the developer, see writeTrace. They hold shapes, sizes, colors and function names of
@@ -803,13 +834,16 @@ static void traceDraw(const char *kind, CGSize size, const CGFloat *c) {
 static CGContextRef regionContext;
 static CFTimeInterval regionTime = 0;
 static CGRect regionBox;
+// The outline of its dab. Shadows of notes that reach past it are cut off.
+static CGPathRef regionShape;
 static double regionPigment[3] = { 0.5, 0.5, 0.5 };
-// Set when notes or names have turned dark. Until then the paint is thicker, so that white shows.
-static BOOL isContentDark = NO;
+// Notes and names are dark. If the ink is switched off, the paint is thicker, so that white shows.
+static BOOL isContentDark = YES;
 // Parts of the look that fika-switches.txt beside the library can turn off, see readSwitches.
 static BOOL usePaper = YES, useNibHand = YES, useInk = YES, useLines = YES;
 static BOOL isSelectionStrip(CGRect rect);
 static void drawPencilBox(CGContextRef ctx, CGRect box);
+static BOOL isLightColor(CGColorRef color);
 
 static BOOL isRegionPass(CGContextRef ctx) {
    return ctx == regionContext && CACurrentMediaTime() - regionTime < REGION_PASS_SECONDS;
@@ -850,6 +884,9 @@ static CGImageRef dyedTile(const double *pigment, double strength) {
    }
    return (__bridge CGImageRef)tile;
 }
+
+// The outline of the dab that paintDab made last.
+static CGPathRef lastShape;
 
 /**
  * Paints a dab of transparent watercolor inside a rectangle. The paint multiplies with the page,
@@ -930,7 +967,8 @@ static void paintDab(CGContextRef ctx, CGRect box, const double *pigment, double
    }
    CGContextEndTransparencyLayer(ctx);
    CGContextRestoreGState(ctx);
-   CGPathRelease(torn);
+   CGPathRelease(lastShape);
+   lastShape = torn;
 }
 
 static void countElement(void *info, const CGPathElement *element) {
@@ -1003,11 +1041,15 @@ static BOOL drawAsDab(CGContextRef ctx, CGPathDrawingMode mode, const CGFloat *f
       double rgb[3] = { fill[0], fill[1], fill[2] };
 
       toPigment(rgb, regionPigment);
-      paintDab(ctx, box, regionPigment, paintStrength * (isContentDark ? 1.25 : 2.3), tearOf(box), REGION_ROUND, fmin(STREAK_REACH, box.size.width * STREAK_WIDTH), isStroke ? path : NULL);
+      paintDab(ctx, box, regionPigment, paintStrength * (isContentDark ? 1.15 : 2.3), tearOf(box), REGION_ROUND, fmin(STREAK_REACH, box.size.width * STREAK_WIDTH), isStroke ? path : NULL);
       if (!isStroke) {
          painted[next] = box;
          next = (next + 1) % DAB_MEMORY;
       }
+   }
+   if (!isKnown) {
+      CGPathRelease(regionShape);
+      regionShape = CGPathRetain(lastShape);
    }
    regionContext = ctx;
    regionTime = CACurrentMediaTime();
@@ -1107,6 +1149,52 @@ static CGImageRef copyRecoloredImage(CGImageRef image, ImageStyle style) {
 }
 
 /**
+ * Separates a track icon into its colored tile and its pale glyph. The tile becomes a dab, and
+ * the glyph becomes ink.
+ *
+ * @param ctx CGContextRef - a bitmap with the icon, which this function releases
+ * @param style ImageStyle * - becomes STYLE_PLAIN if the image has no colored tile
+ * @param dab NSArray<NSNumber *> ** - gets the color of the tile
+ * @return CGImageRef - a retained image of the glyph, or NULL
+ */
+static CGImageRef copyIconGlyph(CGContextRef ctx, ImageStyle *style, NSArray<NSNumber *> **dab) {
+   size_t width = CGBitmapContextGetWidth(ctx), height = CGBitmapContextGetHeight(ctx), row = CGBitmapContextGetBytesPerRow(ctx), colored = 0;
+   uint8_t *px = CGBitmapContextGetData(ctx);
+   double sum[4] = { 0, 0, 0, 0 };
+   CGImageRef result = NULL;
+
+   for (size_t y = 0; y < height; y++) {
+      for (size_t x = 0; x < width; x++) {
+         uint8_t *p = px + y * row + x * 4;
+         int high = p[0] > p[1] ? p[0] : p[1], low = p[0] < p[1] ? p[0] : p[1];
+         double vivid;
+
+         high = p[2] > high ? p[2] : high;
+         low = p[2] < low ? p[2] : low;
+         if (!p[3]) {
+            continue;
+         }
+         vivid = (double)(high - low) / p[3];
+         if (vivid > ICON_SPREAD_MIN) {
+            colored += 1;
+            for (int c = 0; c < 4; c++) {
+               sum[c] += p[c];
+            }
+         }
+         putPixel(p, INK, p[3] / 255.0 * (1 - smoothRange(0.08, ICON_SPREAD_MIN, vivid)) * 0.8);
+      }
+   }
+   if ((double)colored < ICON_COLORED_MIN * (double)(width * height)) {
+      *style = STYLE_PLAIN;
+   } else {
+      *dab = @[ @(sum[0] / sum[3]), @(sum[1] / sum[3]), @(sum[2] / sum[3]) ];
+      result = CGBitmapContextCreateImage(ctx);
+   }
+   CGContextRelease(ctx);
+   return result;
+}
+
+/**
  * Makes the painted version of a piece of a track header control. A gray button piece becomes
  * clear. A colored piece keeps its color for the dab that hookRepDraw paints, and its pixels
  * are a plain wash, so that an active button always shows.
@@ -1145,6 +1233,9 @@ static CGImageRef copyPaintedPiece(CGImageRef image, ImageStyle *style, NSArray<
             sum[c] += p[c];
          }
       }
+   }
+   if (*style == STYLE_ICON) {
+      return copyIconGlyph(ctx, style, dab);
    }
    if (*style == STYLE_BUTTON && (double)filled < BUTTON_COVERAGE_MIN * (double)(width * height)) {
       *style = STYLE_PLAIN;
@@ -1185,7 +1276,7 @@ static NSBitmapImageRep *recoloredRep(NSImageRep *rep, ImageStyle style) {
       changed = copyPaintedPiece(source, &style, &dab);
       trace("piece style=%d size=%.0fx%.0f colored=%d", (int)style, rep.size.width, rep.size.height, dab != nil);
    }
-   if (source && style < STYLE_BUTTON) {
+   if (source && !changed && style < STYLE_BUTTON) {
       changed = copyRecoloredImage(source, style);
    }
 
@@ -1199,6 +1290,8 @@ static NSBitmapImageRep *recoloredRep(NSImageRep *rep, ImageStyle style) {
    if (style == STYLE_BUTTON) {
       objc_setAssociatedObject(replacement, &bevelKey, @NO, OBJC_ASSOCIATION_RETAIN);
       objc_setAssociatedObject(replacement, &dabKey, dab, OBJC_ASSOCIATION_RETAIN);
+   } else if (style == STYLE_ICON) {
+      objc_setAssociatedObject(replacement, &iconKey, dab, OBJC_ASSOCIATION_RETAIN);
    } else if (style == STYLE_STROKE || style == STYLE_DROP) {
       objc_setAssociatedObject(replacement, style == STYLE_DROP ? &dropKey : &strokeKey, @YES, OBJC_ASSOCIATION_RETAIN);
    }
@@ -1322,6 +1415,9 @@ static ImageStyle drawStyle(NSSize size) {
    }
    if (paintStrength > 0 && size.height == BUTTON_IMAGE_HEIGHT && isCalledFrom(trackHeaderDraw, (ImageRange){ 0, 0 })) {
       return STYLE_BUTTON;
+   }
+   if (paintStrength > 0 && fmin(size.width, size.height) >= ICON_MIN && isCalledFrom(trackHeaderDraw, (ImageRange){ 0, 0 })) {
+      return STYLE_ICON;
    }
    return STYLE_PLAIN;
 }
@@ -1478,6 +1574,15 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
       }
       return YES;
    }
+   dab = objc_getAssociatedObject(rep, &iconKey);
+   if (dab) {
+      double rgb[3] = { dab[0].doubleValue, dab[1].doubleValue, dab[2].doubleValue }, pigment[3];
+      CGFloat size = fmin(rect.size.width, rect.size.height) * 0.98;
+
+      toPigment(rgb, pigment);
+      paintDab(ctx, CGRectMake(NSMidX(rect) - size * 0.6, NSMidY(rect) - size / 2, size * 1.2, size), pigment, 1.1, 3.4, size, 0, NULL);
+      return NO;
+   }
    if (objc_getAssociatedObject(rep, &strokeKey)) {
       CGRect device = deviceRect(rect);
 
@@ -1491,9 +1596,9 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
          CGRect start = CGContextConvertRectToUserSpace(ctx, line);
          CGFloat x = CGRectGetMinX(start) + 1, half = rect.size.height * STROKE_HALF + 0.8;
 
-         paintDab(ctx, CGRectMake(x, NSMidY(rect) - half, NSMidX(rect) - x, half * 2), SLIDER_PIGMENT, 1.1, 1.4, REGION_ROUND, 0, NULL);
+         paintDab(ctx, CGRectMake(x, NSMidY(rect) - half, NSMidX(rect) - x, half * 2), SLIDER_PIGMENT, 0.9, 1.4, REGION_ROUND, 0, NULL);
       }
-      paintDab(ctx, NSInsetRect(rect, 1.5, 1.5), SLIDER_PIGMENT, 2, 2, REGION_ROUND, 0, NULL);
+      paintDab(ctx, NSInsetRect(rect, 1.5, 1.5), SLIDER_PIGMENT, 1.35, 2, REGION_ROUND, 0, NULL);
       return YES;
    }
    return NO;
@@ -1622,9 +1727,12 @@ static void interposeDrawPath(CGContextRef ctx, CGPathDrawingMode mode) {
       BOOL isLine = fmax(box.size.width, box.size.height) >= HAIRLINE_LENGTH && fmin(box.size.width, box.size.height) < HAIRLINE_MAX;
 
       traceDraw(mode == kCGPathStroke ? "path-stroke" : "path-fill", box.size, c);
-      if (isRegionPass(ctx) && isSelectionStrip(box) && isInRegionCode()) {
+      // The bright frame and title strip of a selected region. The stroke after the fill is part of it.
+      if (isRegionPass(ctx) && color && isLightColor(color) && isCalledBy("drawRegionFrame", 4)) {
          CGContextBeginPath(ctx);
-         drawPencilBox(ctx, regionBox);
+         if (mode != kCGPathStroke) {
+            drawPencilBox(ctx, regionBox);
+         }
          return;
       }
       // The colored tile behind a track icon.
@@ -1637,7 +1745,7 @@ static void interposeDrawPath(CGContextRef ctx, CGPathDrawingMode mode) {
          paintDab(ctx, box, pigment, 1.3, 3, box.size.height, 0, NULL);
          return;
       }
-      if (isLine && useLines && !isRegionPass(ctx)) {
+      if (isLine && useLines && !(isRegionPass(ctx) && isInRegionCode())) {
          CGContextSaveGState(ctx);
          CGContextSetAlpha(ctx, HAIRLINE_ALPHA);
          CGContextDrawPath(ctx, mode);
@@ -1720,7 +1828,6 @@ static void interposeFillColor(CGContextRef ctx, CGColorRef color) {
       if (isInRegionCode()) {
          CGColorRef ink = createRegionInk(CGColorGetAlpha(color));
 
-         isContentDark = YES;
          CGContextSetFillColorWithColor(ctx, ink);
          CGColorRelease(ink);
          return;
@@ -1734,7 +1841,6 @@ static void interposeFillRGB(CGContextRef ctx, CGFloat r, CGFloat g, CGFloat b, 
    if (paintStrength > 0 && useInk && isRegionPass(ctx) && 0.3 * r + 0.59 * g + 0.11 * b > LIGHT_MIN && isInRegionCode()) {
       CGColorRef ink = createRegionInk(a);
 
-      isContentDark = YES;
       CGContextSetFillColorWithColor(ctx, ink);
       CGColorRelease(ink);
       return;
@@ -1746,12 +1852,53 @@ static void interposeStrokeColor(CGContextRef ctx, CGColorRef color) {
    if (paintStrength > 0 && color && isRegionPass(ctx) && isLightColor(color) && isInRegionCode()) {
       CGColorRef ink = createRegionInk(CGColorGetAlpha(color));
 
-      isContentDark = YES;
       CGContextSetStrokeColorWithColor(ctx, ink);
       CGColorRelease(ink);
       return;
    }
    CGContextSetStrokeColorWithColor(ctx, color);
+}
+
+/**
+ * Fills notes or waves of the last region. Light ones become ink. Dark ones, such as the
+ * velocity bars, stay inside the uneven edge of the dab.
+ *
+ * @param ctx CGContextRef - the drawing context
+ * @param rects const CGRect * - the rectangles
+ * @param count size_t - the number of rectangles
+ * @param fill CGColorRef - the fill color that Logic chose
+ */
+static void fillInRegion(CGContextRef ctx, const CGRect *rects, size_t count, CGColorRef fill) {
+   BOOL isLight = useInk && isLightColor(fill);
+
+   CGContextSaveGState(ctx);
+   if (isLight) {
+      CGColorRef ink = createRegionInk(CGColorGetAlpha(fill));
+
+      CGContextSetFillColorWithColor(ctx, ink);
+      CGColorRelease(ink);
+   } else if (regionShape) {
+      CGContextBeginPath(ctx);
+      CGContextAddPath(ctx, regionShape);
+      CGContextClip(ctx);
+      CGContextSetAlpha(ctx, 0.5);
+   }
+   CGContextFillRects(ctx, rects, count);
+   CGContextRestoreGState(ctx);
+}
+
+// Whether a color is the pale tint of a folder. The paper itself is warmer than it is green or blue.
+static BOOL isFolderTint(CGColorRef color) {
+   const CGFloat *c = CGColorGetComponents(color);
+   CGFloat away = 0;
+
+   if (CGColorGetNumberOfComponents(color) != 4 || c[3] < 1 || 0.3 * c[0] + 0.59 * c[1] + 0.11 * c[2] < 0.6) {
+      return NO;
+   }
+   for (int i = 0; i < 3; i++) {
+      away = fmax(away, fabs((c[i] - TRACK_PAPER[i]) - (c[1] - TRACK_PAPER[1])));
+   }
+   return away > FOLDER_SPREAD;
 }
 
 /**
@@ -1778,11 +1925,31 @@ static void interposeFillRect(CGContextRef ctx, CGRect rect) {
       drawPencilBox(ctx, regionBox);
       return;
    }
-   if (thin <= HAIRLINE_MAX && useLines && length >= HAIRLINE_LENGTH && !(isRegionPass(ctx) && isInRegionCode())) {
+   if (isRegionPass(ctx) && fill && isInRegionCode()) {
+      fillInRegion(ctx, &rect, 1, fill);
+      return;
+   }
+   if (thin <= HAIRLINE_MAX && useLines && length >= HAIRLINE_LENGTH) {
       CGContextSaveGState(ctx);
       CGContextSetAlpha(ctx, HAIRLINE_ALPHA);
       CGContextFillRect(ctx, rect);
       CGContextRestoreGState(ctx);
+      return;
+   }
+   if (fill && isFolderTint(fill) && isCalledBy("WholePatt", 1)) {
+      const CGFloat *c = CGColorGetComponents(fill);
+      CGFloat mixed[4] = { 0, 0, 0, 1 };
+      CGColorRef paper;
+
+      for (int i = 0; i < 3; i++) {
+         mixed[i] = TRACK_PAPER[i] + (c[i] - TRACK_PAPER[i]) * FOLDER_TINT;
+      }
+      paper = CGColorCreate(srgbSpace, mixed);
+      CGContextSaveGState(ctx);
+      CGContextSetFillColorWithColor(ctx, paper);
+      CGContextFillRect(ctx, rect);
+      CGContextRestoreGState(ctx);
+      CGColorRelease(paper);
       return;
    }
    CGContextFillRect(ctx, rect);
@@ -1793,10 +1960,16 @@ static void interposeFillRects(CGContextRef ctx, const CGRect *rects, size_t cou
    CGFloat thin = fmin(fabs(first.size.width), fabs(first.size.height)), length = fmax(fabs(first.size.width), fabs(first.size.height));
 
    if (paintStrength > 0 && isLogicCaller(__builtin_return_address(0))) {
-      traceDraw("many-rects", first.size, NULL);
-      if (thin <= HAIRLINE_MAX && useLines && length >= HAIRLINE_LENGTH && !isRegionPass(ctx)) {
+      CGColorRef fill = fillColorOf ? fillColorOf(ctx) : NULL;
+
+      traceDraw("many-rects", first.size, fill && CGColorGetNumberOfComponents(fill) == 4 ? CGColorGetComponents(fill) : NULL);
+      if (isRegionPass(ctx) && fill && isInRegionCode()) {
+         fillInRegion(ctx, rects, count, fill);
+         return;
+      }
+      if (thin <= HAIRLINE_MAX && useLines && length >= 10 && isCalledBy("DrawTracksGrid", 6)) {
          CGContextSaveGState(ctx);
-         CGContextSetAlpha(ctx, HAIRLINE_ALPHA);
+         CGContextSetAlpha(ctx, GRID_ALPHA);
          CGContextFillRects(ctx, rects, count);
          CGContextRestoreGState(ctx);
          return;
@@ -1810,7 +1983,7 @@ static void interposeSegments(CGContextRef ctx, const CGPoint *points, size_t co
       CGSize size = CGSizeMake(fabs(points[1].x - points[0].x), fabs(points[1].y - points[0].y));
 
       traceDraw("segments", size, NULL);
-      if (fmax(size.width, size.height) >= HAIRLINE_LENGTH && fmin(size.width, size.height) < HAIRLINE_MAX && !isRegionPass(ctx)) {
+      if (fmax(size.width, size.height) >= HAIRLINE_LENGTH && useLines && fmin(size.width, size.height) < HAIRLINE_MAX && !(isRegionPass(ctx) && isInRegionCode())) {
          CGContextSaveGState(ctx);
          CGContextSetAlpha(ctx, HAIRLINE_ALPHA);
          CGContextStrokeLineSegments(ctx, points, count);
@@ -1826,7 +1999,7 @@ static void interposeStrokePath(CGContextRef ctx) {
       CGRect box = CGContextGetPathBoundingBox(ctx);
 
       traceDraw("stroke-path", box.size, NULL);
-      if (fmax(box.size.width, box.size.height) >= HAIRLINE_LENGTH && fmin(box.size.width, box.size.height) < HAIRLINE_MAX && !isRegionPass(ctx)) {
+      if (fmax(box.size.width, box.size.height) >= HAIRLINE_LENGTH && useLines && fmin(box.size.width, box.size.height) < HAIRLINE_MAX && !(isRegionPass(ctx) && isInRegionCode())) {
          CGContextSaveGState(ctx);
          CGContextSetAlpha(ctx, HAIRLINE_ALPHA);
          CGContextStrokePath(ctx);
@@ -1899,16 +2072,14 @@ static void interposeLineDraw(CTLineRef line, CGContextRef ctx) {
    CGColorRef text = NULL, rgb = NULL;
    const CGFloat *c = NULL;
 
-   if (paintStrength > 0 && isRegionPass(ctx) && isLogicCaller(__builtin_return_address(0))) {
-      CGRect glyphs = CTLineGetImageBounds(line, ctx);
+   if (paintStrength > 0 && useInk && isLogicCaller(__builtin_return_address(0)) && isLineLight(line, ctx)) {
+      BOOL isName = isRegionPass(ctx) && isInRegionCode(), isGhost = !isName && isCalledBy("WholePatt", 4);
 
-      traceDraw("name", glyphs.size, NULL);
-      if (isLineLight(line, ctx)) {
-         CGFloat walnut[4] = { INK[0], INK[1], INK[2], 0.95 };
+      if (isName || isGhost) {
+         CGFloat walnut[4] = { INK[0], INK[1], INK[2], isName ? 0.95 : GHOST_ALPHA };
          CGColorRef ink = CGColorCreate(srgbSpace, walnut);
          CGPoint end;
 
-         isContentDark = YES;
          CGContextSaveGState(ctx);
          CGContextSetTextDrawingMode(ctx, kCGTextClip);
          CTLineDraw(line, ctx);
@@ -2208,9 +2379,8 @@ static NSFontDescriptor *hookFontDesign(NSFontDescriptor *descriptor, SEL sel, N
 @end
 
 /**
- * Lays paper grain and soft corner washes over a large window. The paper goes in the frame view,
- * above the content and below the title bar. Inside the content view it stops the main window of
- * Logic from opening, and above the title bar it moves the title. AppKit
+ * Lays paper grain and soft corner washes over the content of a large window. The frame view of a
+ * window moves its title when it gets a new subview, so the paper goes in the content view. AppKit
  * removes foreign layers from its own views, so this is a view with its own layers. The display
  * hardware mixes them, so a moving playhead costs no redraw.
  *
@@ -2220,13 +2390,13 @@ static void layPaper(NSWindow *window) {
    static CGImageRef bloom;
    static NSColor *grain;
    static dispatch_once_t once;
-   NSView *content = window.contentView, *root = content.superview;
+   NSView *root = window.contentView;
    NSView *paper = objc_getAssociatedObject(window, &paperKey);
    NSSize size = window.frame.size;
 
    if (paper && paper.superview == root) {
-      if ([root.subviews indexOfObject:paper] < [root.subviews indexOfObject:content]) {
-         [root addSubview:paper positioned:NSWindowAbove relativeTo:content];
+      if (root.subviews.lastObject != paper) {
+         [root addSubview:paper positioned:NSWindowAbove relativeTo:nil];
       }
       return;
    }
@@ -2264,8 +2434,28 @@ static void layPaper(NSWindow *window) {
    }
    // Adding a view can send a window notification, which comes back here.
    objc_setAssociatedObject(window, &paperKey, paper, OBJC_ASSOCIATION_RETAIN);
-   [root addSubview:paper positioned:NSWindowAbove relativeTo:content];
-   trace("paper on %s %.0fx%.0f", NSStringFromClass(window.class).UTF8String, size.width, size.height);
+   [root addSubview:paper positioned:NSWindowAbove relativeTo:nil];
+   trace("paper on %s %.0fx%.0f content %.0fx%.0f", NSStringFromClass(window.class).UTF8String, size.width, size.height, root.bounds.size.width, root.bounds.size.height);
+}
+
+/**
+ * Gives the labels and buttons of a view the handwriting font.
+ *
+ * @param view NSView * - the view
+ * @param depth int - how deep this view is, to stop at some point
+ */
+static void writeControls(NSView *view, int depth) {
+   if ([view isKindOfClass:[NSTextField class]] || [view isKindOfClass:[NSButton class]] || [view isKindOfClass:[NSSegmentedControl class]]) {
+      NSControl *control = (NSControl *)view;
+      NSFont *font = control.font, *hand = font ? handFont(font) : nil;
+
+      if (hand && hand != font) {
+         control.font = hand;
+      }
+   }
+   for (NSView *child in depth < 24 ? view.subviews : @[]) {
+      writeControls(child, depth + 1);
+   }
 }
 
 /**
@@ -2286,6 +2476,9 @@ static void paintWindow(NSWindow *window) {
       @try {
          if (target.isVisible) {
             layPaper(target);
+            if (useNibHand && objc_getAssociatedObject(target, &paperKey)) {
+               writeControls(target.contentView, 0);
+            }
          }
       } @catch (NSException *error) {
          trace("paper failed: %s", error.reason.UTF8String);
@@ -2322,7 +2515,7 @@ static void writeTrace(void) {
 
    for (NSWindow *window in NSApp.windows) {
       [views appendFormat:@"WINDOW %@ visible=%d main=%d %.0fx%.0f\n", window.class, window.isVisible, window.isMainWindow, window.frame.size.width, window.frame.size.height];
-      if (window.isMainWindow) {
+      if (window.isVisible && objc_getAssociatedObject(window, &paperKey)) {
          listViews(window.contentView.superview, 0, views, &lines);
       }
    }
@@ -2347,6 +2540,7 @@ static void readSwitches(void) {
    useInk = ![text containsString:@"no ink"];
    useLines = ![text containsString:@"no lines"];
    trace("switches paper %d labels %d ink %d lines %d", usePaper, useNibHand, useInk, useLines);
+   isContentDark = useInk;
    if ([text containsString:@"no hand"]) {
       hasHandFont = NO;
    }
