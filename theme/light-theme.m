@@ -12,6 +12,7 @@
 #import <mach-o/loader.h>
 #import <mach-o/nlist.h>
 #import <objc/message.h>
+#import <objc/objc-exception.h>
 #import <objc/runtime.h>
 #import <sys/mman.h>
 #import "gray-rule.h"
