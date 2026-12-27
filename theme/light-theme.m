@@ -857,6 +857,7 @@ static BOOL isContentDark = YES;
 // Parts of the look that fika-switches.txt beside the library can turn off, see readSwitches.
 static BOOL usePaper = YES, useNibHand = YES, useInk = YES, useLines = YES;
 static BOOL isSelectionStrip(CGRect rect);
+static BOOL isPanArc(CGSize size);
 static void drawPencilBox(CGContextRef ctx, CGRect box);
 static BOOL isLightColor(CGColorRef color);
 
@@ -1900,10 +1901,18 @@ static void interposeDrawPath(CGContextRef ctx, CGPathDrawingMode mode) {
       BOOL isLine = fmax(box.size.width, box.size.height) >= HAIRLINE_LENGTH && fmin(box.size.width, box.size.height) < HAIRLINE_MAX;
 
       traceDraw(mode == kCGPathStroke ? "path-stroke" : "path-fill", box.size, c);
+      if (mode != kCGPathStroke && isPanArc(box.size)) {
+         CGContextBeginPath(ctx);
+         return;
+      }
       // The bright frame and title strip of a selected region. The stroke after the fill is part of it.
       if (isRegionPass(ctx) && color && isLightColor(color) && isCalledBy("drawRegionFrame", 4)) {
+         CGRect seen = CGContextGetClipBoundingBox(ctx);
+
+         // Logic clips the fill to the title strip. Only the stroke can show the whole frame.
+         traceDraw(mode == kCGPathStroke ? "frame-clip" : "strip-clip", seen.size, NULL);
          CGContextBeginPath(ctx);
-         if (mode != kCGPathStroke) {
+         if (mode == kCGPathStroke) {
             drawPencilBox(ctx, regionBox);
          }
          return;
@@ -2182,11 +2191,58 @@ static void interposeStrokePath(CGContextRef ctx) {
    CGContextStrokePath(ctx);
 }
 
+/**
+ * Whether a shape is the arc between the middle and the pointer of a track header pan knob. Logic
+ * fills it as a wedge that the solid knob covers. The ensō is hollow, so the wedge would show.
+ *
+ * @param size CGSize - the size of the shape
+ * @return BOOL - YES if it is the arc
+ */
+static BOOL isPanArc(CGSize size) {
+   ImageRange none = { 0, 0 };
+
+   return fmax(size.width, size.height) <= KNOB_IMAGE_SIZE + 2
+      && (isCalledFrom(arrangeKnobDraw, none) || (isCalledFrom(panKnobDraw, none) && isCalledBy("TrackHeader", 20)));
+}
+
 static void interposeFillPath(CGContextRef ctx) {
    if (paintStrength > 0 && isLogicCaller(__builtin_return_address(0))) {
-      traceDraw("fill-path", CGContextGetPathBoundingBox(ctx).size, NULL);
+      CGSize size = CGContextGetPathBoundingBox(ctx).size;
+
+      traceDraw("fill-path", size, NULL);
+      if (isPanArc(size)) {
+         CGContextBeginPath(ctx);
+         return;
+      }
    }
    CGContextFillPath(ctx);
+}
+
+static void interposeEOFillPath(CGContextRef ctx) {
+   if (paintStrength > 0 && isLogicCaller(__builtin_return_address(0))) {
+      CGSize size = CGContextGetPathBoundingBox(ctx).size;
+
+      traceDraw("eofill-path", size, NULL);
+      if (isPanArc(size)) {
+         CGContextBeginPath(ctx);
+         return;
+      }
+   }
+   CGContextEOFillPath(ctx);
+}
+
+static IMP origBezierFill;
+
+static void hookBezierFill(NSBezierPath *self, SEL sel) {
+   if (paintStrength > 0 && isLogicCaller(__builtin_return_address(0)) && !self.isEmpty) {
+      CGSize size = self.bounds.size;
+
+      traceDraw("bezier-fill", size, NULL);
+      if (isPanArc(size)) {
+         return;
+      }
+   }
+   ((void (*)(id, SEL))origBezierFill)(self, sel);
 }
 
 static void interposeDrawImage(CGContextRef ctx, CGRect rect, CGImageRef image) {
@@ -2313,6 +2369,7 @@ __attribute__((used, section("__DATA,__interpose"))) static struct { const void 
    { (const void *)interposeSegments, (const void *)CGContextStrokeLineSegments },
    { (const void *)interposeStrokePath, (const void *)CGContextStrokePath },
    { (const void *)interposeFillPath, (const void *)CGContextFillPath },
+   { (const void *)interposeEOFillPath, (const void *)CGContextEOFillPath },
    { (const void *)interposeDrawImage, (const void *)CGContextDrawImage },
 };
 
@@ -3159,6 +3216,7 @@ __attribute__((constructor)) static void start(void) {
    manager = objc_getClass("MAAssetManager");
    origCompositeImage = swapInstanceMethod(manager, NSSelectorFromString(@"CompositeImageFromDescription:withContext:"), (IMP)hookCompositeImage);
    origCatalogImage = swapInstanceMethod(manager, NSSelectorFromString(@"UICatalogFromDescription:withContext:"), (IMP)hookCatalogImage);
+   origBezierFill = swapInstanceMethod([NSBezierPath class], @selector(fill), (IMP)hookBezierFill);
    origImageDraw = swapInstanceMethod([NSImage class], @selector(drawInRect:fromRect:operation:fraction:respectFlipped:hints:), (IMP)hookImageDraw);
    origRepDraw = swapInstanceMethod([NSImageRep class], @selector(drawInRect:fromRect:operation:fraction:respectFlipped:hints:), (IMP)hookRepDraw);
    origBestRep = swapInstanceMethod([NSImage class], @selector(bestRepresentationForRect:context:hints:), (IMP)hookBestRep);

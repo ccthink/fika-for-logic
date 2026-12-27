@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds Fika for Logic, checks it and opens the launcher.
+# Builds Fika for Logic, checks it, copies it to Applications and opens the launcher.
 # "sh fika.sh log" only copies the drawing notes of the last Logic session into this folder.
 cd "$(dirname "$0")" || exit 1
 notes="$HOME/Library/Caches/io.github.karlingen.i-see-logic-pro/fika-trace.txt"
@@ -22,8 +22,14 @@ rm -f .w
    echo "BUILD OK"
 } > check/build.log 2>&1
 if tail -1 check/build.log | grep -q "BUILD OK"; then
-   echo "Built. Opening the launcher."
-   open "app/Fika for Logic.app"
+   home="/Applications/Fika for Logic.app"
+   if rm -rf "$home" && ditto "app/Fika for Logic.app" "$home"; then
+      echo "Built, and copied to Applications. Opening the launcher."
+      open "$home"
+   else
+      echo "Built, but the copy to Applications failed. Opening it from this folder."
+      open "app/Fika for Logic.app"
+   fi
 else
    echo "The build stopped. Tell Claude: the details are in check/build.log"
    tail -15 check/build.log

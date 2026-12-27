@@ -12,7 +12,7 @@ You need an Apple silicon Mac, Logic Pro 13.0.1 bought once (not Creator Studio)
 sh fika.sh
 ```
 
-This builds the app, runs the tests, draws a test picture in `check/` and opens the launcher. `sh fika.sh log` copies notes about the drawing calls of the last session into `check/`. The notes hold shapes and sizes only.
+This builds the app, runs the tests, draws a test picture in `check/`, copies the app to Applications (replacing the last copy) and opens it. `sh fika.sh log` copies notes about the drawing calls of the last session into `check/`. The notes hold shapes and sizes only.
 
 Quit Logic Pro, select Fika, and click Start Logic Pro. Use a copy of a project for the first test. To go back, start Logic Pro from the Dock.
 
