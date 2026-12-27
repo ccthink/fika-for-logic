@@ -1644,7 +1644,8 @@ static BOOL hookRepDraw(NSImageRep *rep, SEL sel, NSRect rect, NSRect from, NSCo
       shown = tag == [NSNull null] ? rep : tag;
    }
    // Track icons come through NSImage, so the caller is AppKit.
-   if (paintStrength > 0 && shown == rep && fmin(rep.size.width, rep.size.height) >= ICON_MIN && isSmall) {
+   // The drop of a slider is already painted.
+   if (paintStrength > 0 && shown == rep && !objc_getAssociatedObject(rep, &dropKey) && !objc_getAssociatedObject(rep, &strokeKey) && fmin(rep.size.width, rep.size.height) >= ICON_MIN && isSmall) {
       id icon = objc_getAssociatedObject(rep, &iconTriedKey);
 
       if (!icon && isCalledFrom(trackHeaderDraw, (ImageRange){ 0, 0 })) {
@@ -1824,14 +1825,13 @@ static BOOL isSelectionStrip(CGRect rect) {
 }
 
 static void drawPencilBox(CGContextRef ctx, CGRect box) {
-   static const CGFloat grain[6] = { 7, 1.2, 11, 0.8, 5, 1.4 };
    CGFloat pencil[4] = { INK[0], INK[1], INK[2], 0.75 };
    CGColorRef color = CGColorCreate(srgbSpace, pencil);
 
    CGContextSaveGState(ctx);
    CGContextSetStrokeColorWithColor(ctx, color);
    CGContextSetLineWidth(ctx, 1.2);
-   CGContextSetLineDash(ctx, 0, grain, 6);
+   CGContextSetLineDash(ctx, 0, NULL, 0);
    CGContextStrokeRect(ctx, CGRectInset(box, 0.8, 0.8));
    CGContextRestoreGState(ctx);
    CGColorRelease(color);
