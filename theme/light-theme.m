@@ -83,6 +83,8 @@
 // A header button is a start, a center and an end piece. Only the center is this wide.
 #define BUTTON_CENTER_MIN 10
 #define BUTTON_COVERAGE_MIN 0.5
+#define BUTTON_CENTER_HALF 6
+#define BUTTON_DAB 22.0
 // Half the thickness of the line of a volume slider, as a share of the image height.
 #define STROKE_HALF 0.13
 #define TRACE_LINES_MAX 900
@@ -317,7 +319,7 @@ static IMP origCalWhite, origDevWhite, origWhite, origGenWhite;
 static IMP origCalRGB, origDevRGB, origRGB, origSRGB;
 static IMP origBlack, origWhiteColor, origDarkGray, origLightGray, origGray;
 
-static char mappedKey, bevelKey, whiteKey, paperKey, dabKey, strokeKey, dropKey, iconKey;
+static char mappedKey, bevelKey, whiteKey, paperKey, dabKey, strokeKey, dropKey, iconKey, iconTriedKey;
 static BOOL isOnBevel;
 static CGRect coloredBevel;
 static NSSet<NSString *> *singleAppearanceNames;
@@ -1244,7 +1246,14 @@ static CGImageRef copyPaintedPiece(CGImageRef image, ImageStyle *style, NSArray<
    }
    isColored = fmax(sum[0], fmax(sum[1], sum[2])) - fmin(sum[0], fmin(sum[1], sum[2])) > sum[3] * BEVEL_SPREAD_MIN;
    if (*style == STYLE_BUTTON && isColored) {
-      *dab = @[ @(sum[0] / sum[3]), @(sum[1] / sum[3]), @(sum[2] / sum[3]) ];
+      // The round corners of an end piece tell which end it is: 1 for the left, -1 for the right.
+      int left = 0, right = 0;
+
+      for (size_t y = 0; y < height; y++) {
+         left += px[y * row + 3];
+         right += px[y * row + (width - 1) * 4 + 3];
+      }
+      *dab = @[ @(sum[0] / sum[3]), @(sum[1] / sum[3]), @(sum[2] / sum[3]), @(left < right ? 1 : left > right ? -1 : 0) ];
    }
    for (size_t y = 0; y < height; y++) {
       double far = fabs((y + 0.5) / height - 0.5), line = 1 - smoothRange(STROKE_HALF - 0.05, STROKE_HALF + 0.03, far);
@@ -1257,6 +1266,12 @@ static CGImageRef copyPaintedPiece(CGImageRef image, ImageStyle *style, NSArray<
             putPixel(p, SLIDER_LINE, p[3] > 0 ? line * 0.75 : 0);
          } else if (!isColored) {
             memset(p, 0, 4);
+         } else {
+            // A soft wash that the dab covers. It shows by itself if no dab comes.
+            double rgb[3] = { sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3] }, pigment[3];
+
+            toPigment(rgb, pigment);
+            putPixel(p, pigment, p[3] / 255.0 * 0.55 * (1 - smoothRange(0.24, 0.42, far)));
          }
       }
    }
@@ -1266,7 +1281,8 @@ static CGImageRef copyPaintedPiece(CGImageRef image, ImageStyle *style, NSArray<
 }
 
 static NSBitmapImageRep *recoloredRep(NSImageRep *rep, ImageStyle style) {
-   NSRect bounds = NSMakeRect(0, 0, rep.pixelsWide, rep.pixelsHigh);
+   // A vector rep has no pixels of its own.
+   NSRect bounds = rep.pixelsWide > 0 ? NSMakeRect(0, 0, rep.pixelsWide, rep.pixelsHigh) : NSMakeRect(0, 0, rep.size.width * 2, rep.size.height * 2);
    CGImageRef source = [rep CGImageForProposedRect:&bounds context:nil hints:nil];
    CGImageRef changed = NULL;
    NSBitmapImageRep *replacement;
@@ -1565,12 +1581,15 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
       return NO;
    }
    if (dab) {
-      if (rect.size.width >= BUTTON_CENTER_MIN) {
-         double rgb[3] = { dab[0].doubleValue, dab[1].doubleValue, dab[2].doubleValue }, pigment[3];
-         double size = fmin(BUTTON_IMAGE_HEIGHT - 1, fmax(rect.size.width + 5, 20));
+      double rgb[3] = { dab[0].doubleValue, dab[1].doubleValue, dab[2].doubleValue }, pigment[3], side = dab[3].doubleValue;
+      BOOL isWide = rect.size.width >= BUTTON_CENTER_MIN;
+
+      // The center piece often takes another way to the screen, so an end piece paints the dab.
+      if (side != 0 || isWide) {
+         double x = isWide ? NSMidX(rect) : side > 0 ? NSMaxX(rect) + BUTTON_CENTER_HALF : NSMinX(rect) - BUTTON_CENTER_HALF;
 
          toPigment(rgb, pigment);
-         paintDab(ctx, CGRectMake(NSMidX(rect) - size / 2, NSMidY(rect) - size / 2, size, size), pigment, 1.5, 2.6, size, 0, NULL);
+         paintDab(ctx, CGRectMake(x - BUTTON_DAB / 2, NSMidY(rect) - BUTTON_DAB / 2, BUTTON_DAB, BUTTON_DAB), pigment, 1.35, 2.6, BUTTON_DAB, 0, NULL);
       }
       return YES;
    }
@@ -1598,7 +1617,7 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
 
          paintDab(ctx, CGRectMake(x, NSMidY(rect) - half, NSMidX(rect) - x, half * 2), SLIDER_PIGMENT, 0.9, 1.4, REGION_ROUND, 0, NULL);
       }
-      paintDab(ctx, NSInsetRect(rect, 1.5, 1.5), SLIDER_PIGMENT, 1.35, 2, REGION_ROUND, 0, NULL);
+      paintDab(ctx, NSInsetRect(rect, 1.5, 1.5), SLIDER_PIGMENT, 1.05, 2, REGION_ROUND, 0, NULL);
       return YES;
    }
    return NO;
@@ -1623,6 +1642,19 @@ static BOOL hookRepDraw(NSImageRep *rep, SEL sel, NSRect rect, NSRect from, NSCo
          objc_setAssociatedObject(rep, &mappedKey, tag, OBJC_ASSOCIATION_RETAIN);
       }
       shown = tag == [NSNull null] ? rep : tag;
+   }
+   // Track icons come through NSImage, so the caller is AppKit.
+   if (paintStrength > 0 && shown == rep && fmin(rep.size.width, rep.size.height) >= ICON_MIN && isSmall) {
+      id icon = objc_getAssociatedObject(rep, &iconTriedKey);
+
+      if (!icon && isCalledFrom(trackHeaderDraw, (ImageRange){ 0, 0 })) {
+         icon = recoloredRep(rep, STYLE_ICON) ?: [NSNull null];
+         if (icon != [NSNull null] && !objc_getAssociatedObject(icon, &iconKey)) {
+            icon = [NSNull null];
+         }
+         objc_setAssociatedObject(rep, &iconTriedKey, icon, OBJC_ASSOCIATION_RETAIN);
+      }
+      shown = icon && icon != [NSNull null] ? icon : shown;
    }
    // Most button pieces and glyphs reach this method through NSImage, with an AppKit caller.
    if (isSmall) {
