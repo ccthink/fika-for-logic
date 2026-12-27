@@ -163,7 +163,8 @@ static uint8_t *createBloom(double strength) {
          for (int c = 0; c < 3; c++) {
             rgb[c] = sum > 0 ? rgb[c] / sum : 1;
          }
-         putPixel(out + (y * BLOOM_WIDTH + x) * 4, rgb, (1 - clear) * 0.26 * strength);
+         // The toolbar above has plain paper, so the color starts below it.
+         putPixel(out + (y * BLOOM_WIDTH + x) * 4, rgb, (1 - clear) * 0.24 * strength * smoothRange(0, 0.14, v));
       }
    }
    return out;
@@ -297,6 +298,87 @@ static uint8_t *createDrop(int width, int height, const double *rgb) {
          }
          putPixel(out + (y * width + x) * 4, mixed, body * 0.96);
       }
+   }
+   return out;
+}
+
+/**
+ * Turns a track color of Logic into a transparent pigment: the light that one coat of paint lets
+ * through. Bright screen colors become the earthy tones of a paint box. Grays become ash.
+ *
+ * @param rgb const double * - the track color
+ * @param out double * - gets the pigment
+ */
+static void toPigment(const double *rgb, double *out) {
+   static const double earth[3] = { 0.80, 0.68, 0.46 };
+   static const double ash[3] = { 0.77, 0.74, 0.69 };
+   double high = fmax(rgb[0], fmax(rgb[1], rgb[2])), low = fmin(rgb[0], fmin(rgb[1], rgb[2])), spread = high - low;
+   double pure = smoothRange(0.06, 0.4, high > 0 ? spread / high : 0), hue[3], top, depth;
+
+   for (int c = 0; c < 3; c++) {
+      hue[c] = spread > 0 ? (rgb[c] - low) / spread : 1;
+   }
+   // Yellow on a screen is acid. Ochre has less green.
+   hue[1] *= 1 - 0.3 * hue[0] * hue[1];
+   top = 0.93 - 0.13 * hue[1] * (1 - hue[0]) - 0.07 * hue[2];
+   depth = 0.44 - 0.1 * hue[1] * (1 - hue[0]);
+   for (int c = 0; c < 3; c++) {
+      double paint = (top - (1 - hue[c]) * depth) * 0.74 + earth[c] * 0.26;
+
+      out[c] = paint * pure + ash[c] * (1 - pure);
+   }
+}
+
+// Several coats of a pigment, or a part of one.
+static inline double coats(double pigment, double count) {
+   return pow(fmax(0.02, pigment), count);
+}
+
+#define DENSITY_MAX 2.0
+
+/**
+ * Makes the thickness of the paint over a tile, from 0 to DENSITY_MAX coats as 0 to 255.
+ *
+ * @return uint8_t * - WASH_SIZE squared bytes, which the caller must free
+ */
+static uint8_t *createDensity(void) {
+   uint8_t *out = malloc(WASH_SIZE * WASH_SIZE);
+
+   for (int y = 0; out && y < WASH_SIZE; y++) {
+      for (int x = 0; x < WASH_SIZE; x++) {
+         double u = (double)x / WASH_SIZE, v = (double)y / WASH_SIZE;
+         double bendX = cloudNoise(u, v, 6, 11) - 0.5, bendY = cloudNoise(u, v, 6, 29) - 0.5;
+         double pool = cloudNoise(u + bendX * 0.1, v + bendY * 0.1, 7, 47) - 0.5;
+         double bloom = exp(-pow((pool - 0.09) / 0.011, 2)), grit = tileNoise(u * 512, v * 512, 512, 71) - 0.5;
+         double level = 0.95 + pool * 1.9 + bloom * 0.09 + grit * 0.16;
+
+         out[y * WASH_SIZE + x] = (uint8_t)lround(fmin(DENSITY_MAX, fmax(0.42, level)) / DENSITY_MAX * 255);
+      }
+   }
+   return out;
+}
+
+/**
+ * Dyes the density tile with a pigment. The result is opaque and is meant for multiply blending.
+ *
+ * @param density const uint8_t * - the tile of createDensity
+ * @param pigment const double * - the pigment
+ * @param strength double - the number of coats
+ * @return uint8_t * - WASH_SIZE squared RGBA pixels, which the caller must free
+ */
+static uint8_t *createDyedTile(const uint8_t *density, const double *pigment, double strength) {
+   uint8_t *out = malloc(WASH_SIZE * WASH_SIZE * 4), table[256][3];
+
+   for (int i = 0; i < 256; i++) {
+      for (int c = 0; c < 3; c++) {
+         table[i][c] = (uint8_t)lround(255 * coats(pigment[c], i / 255.0 * DENSITY_MAX * strength));
+      }
+   }
+   for (size_t i = 0; out && i < WASH_SIZE * WASH_SIZE; i++) {
+      out[i * 4] = table[density[i]][0];
+      out[i * 4 + 1] = table[density[i]][1];
+      out[i * 4 + 2] = table[density[i]][2];
+      out[i * 4 + 3] = 255;
    }
    return out;
 }

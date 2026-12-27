@@ -10,6 +10,7 @@ int main(int argc, const char **argv) {
       NSBitmapImageRep *rep;
 
       paintStrength = FIKA_PAINT;
+      isContentDark = YES;
       srgbSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
       ctx = CGBitmapContextCreate(NULL, 1600, 900, 8, 0, srgbSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
       CGContextScaleCTM(ctx, 2, 2);
@@ -35,11 +36,10 @@ int main(int argc, const char **argv) {
          }
          CGPathRelease(path);
       }
-      paintDab(ctx, CGRectMake(660, 40, 22, 21), (CGFloat[]){ 0.85, 0.2, 0.17 }, 3, BUTTON_IMAGE_HEIGHT, 0, NULL);
-      paintDab(ctx, CGRectMake(700, 40, 22, 21), (CGFloat[]){ 0.9, 0.72, 0.2 }, 3, BUTTON_IMAGE_HEIGHT, 0, NULL);
-      paintDab(ctx, CGRectMake(660, 98, 60, 6), (CGFloat[]){ 0.78, 0.47, 0.34 }, 1.4, REGION_ROUND, 0, NULL);
-      image = createPaintImage(createDrop(40, 40, SLIDER_PIGMENT), 40, 40);
-      CGContextDrawImage(ctx, CGRectMake(710, 91, 20, 20), image);
+      paintDab(ctx, CGRectMake(660, 40, 21, 21), (double[]){ 0.88, 0.52, 0.48 }, 1.5, 2.6, 21, 0, NULL);
+      paintDab(ctx, CGRectMake(700, 40, 21, 21), (double[]){ 0.92, 0.75, 0.45 }, 1.5, 2.6, 21, 0, NULL);
+      paintDab(ctx, CGRectMake(660, 98, 60, 6), SLIDER_PIGMENT, 1.1, 1.4, REGION_ROUND, 0, NULL);
+      paintDab(ctx, CGRectMake(711, 92, 18, 18), SLIDER_PIGMENT, 2, 2, REGION_ROUND, 0, NULL);
       image = CGBitmapContextCreateImage(ctx);
       rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
       [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:@(argc > 1 ? argv[1] : "/tmp/fika-check.png") atomically:YES];

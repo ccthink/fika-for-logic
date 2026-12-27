@@ -2,7 +2,7 @@
 
 A watercolor look for Logic Pro 13: warm paper, brown ink in place of black, rounded letters, and regions that look like dried paint. It is an adapted copy of [I See Logic Pro](https://github.com/karlingen/i-see-logic-pro) (MIT license, see `LICENSE`), which does the hard work of making Logic Pro light.
 
-**Status:** version 1 runs on Logic Pro 13.0.1. Version 2 (dabs, buttons, sliders) is new.
+**Status:** version 1 runs on Logic Pro 13.0.1. Version 2 added dabs, buttons and sliders. Version 3 has transparent paint, handwriting and faint lines.
 
 ## Try it
 
@@ -24,7 +24,8 @@ The Paint slider sets the strength. At None, you have the plain light theme. Set
 - `drawAsDab` and `paintDab` in `theme/light-theme.m`: draw each region as a brush mark. The paint stays inside the exact box.
 - `copyPaintedPiece` and `paintControl`: clear the boxes of track buttons, put a dab behind active ones, and turn volume sliders into a line with a drop.
 - `paintWindow`: lays paper over large windows with a view that takes no clicks.
-- `roundedFont`: uses the rounded system font for labels that Logic Pro asks AppKit for.
+- `handFont` and `interposeLineCreate`: write labels in Patrick Hand by Patrick Wagesreiter (SIL Open Font License, see `theme/PatrickHand-LICENSE.txt`).
+- `interposeFillRect` and its neighbors: make bar lines and dividers faint, and mark a selected region with a pencil box.
 - `tests/paint-tests.c`: tests for contrast, opacity and seams.
 
 The rest of this file is the README of the original project.
