@@ -318,7 +318,7 @@ static IMP origCGColor, origAppearanceNamed, origAppSetAppearance;
 static IMP origTooltipLabel, origTooltipValue, origTooltipRightValue;
 static IMP origAdjustDarkText, origSetCaretColor, origSetTypingAttributes;
 static IMP origNibDecode, origAppearanceDecode, origHeaderDraw, origToolbarImage, origButtonImage;
-static IMP origFont, origFontWeight, origBoldFont;
+static IMP origFontDesign;
 static IMP origOrderWindow, origClipBackground, origFieldBackground, origCellBackground, origPlatterLayout;
 static NSColor *scaledControlBackground;
 static Ivar toolbarOnColor;
@@ -2182,22 +2182,13 @@ static void hookButtonImage(NSButtonCell *cell, SEL sel, NSImage *image, NSRect 
    ((void (*)(id, SEL, NSImage *, NSRect, NSView *))origButtonImage)(cell, sel, isActive ? whiteGlyph(image) : image, frame, view);
 }
 
-static NSFont *hookFont(id cls, SEL sel, CGFloat size) {
-   NSFont *font = ((NSFont *(*)(id, SEL, CGFloat))origFont)(cls, sel, size);
-
-   return isMappedCaller(__builtin_return_address(0)) ? handFont(font) : font;
-}
-
-static NSFont *hookBoldFont(id cls, SEL sel, CGFloat size) {
-   NSFont *font = ((NSFont *(*)(id, SEL, CGFloat))origBoldFont)(cls, sel, size);
-
-   return isMappedCaller(__builtin_return_address(0)) ? handFont(font) : font;
-}
-
-static NSFont *hookFontWeight(id cls, SEL sel, CGFloat size, NSFontWeight weight) {
-   NSFont *font = ((NSFont *(*)(id, SEL, CGFloat, NSFontWeight))origFontWeight)(cls, sel, size, weight);
-
-   return isMappedCaller(__builtin_return_address(0)) ? handFont(font) : font;
+/**
+ * Answers a request for a design of a font, such as the rounded one. Only the system font has
+ * designs. For the handwriting the answer is nil, and Logic puts it in a dictionary unchecked,
+ * which stops its main window from opening. The same font is a safe answer.
+ */
+static NSFontDescriptor *hookFontDesign(NSFontDescriptor *descriptor, SEL sel, NSString *design) {
+   return ((NSFontDescriptor *(*)(id, SEL, NSString *))origFontDesign)(descriptor, sel, design) ?: descriptor;
 }
 
 // A sheet of paper over a window. It never takes a click, and it is not in the accessibility tree.
@@ -2374,6 +2365,11 @@ static id noteException(id error) {
       int depth = backtrace(frames, 24);
 
       count += 1;
+      // A missing font is the likely cause, so the next try goes ahead without handwriting.
+      if (NSThread.isMainThread && [exception.reason containsString:@"nil object"]) {
+         hasHandFont = NO;
+         trace("handwriting off after an error");
+      }
       trace("EXCEPTION %.100s: %.300s", exception.name.UTF8String, exception.reason.UTF8String);
       for (int i = 1; i < depth; i++) {
          Dl_info info;
@@ -2822,9 +2818,8 @@ __attribute__((constructor)) static void start(void) {
       loadHandFont();
       readSwitches();
       objc_setExceptionPreprocessor(noteException);
-      origFont = swapClassMethod([NSFont class], @selector(systemFontOfSize:), (IMP)hookFont);
-      origBoldFont = swapClassMethod([NSFont class], @selector(boldSystemFontOfSize:), (IMP)hookBoldFont);
-      origFontWeight = swapClassMethod([NSFont class], @selector(systemFontOfSize:weight:), (IMP)hookFontWeight);
+      // Logic derives other fonts from the system font, so requests for it get the true one.
+      origFontDesign = swapInstanceMethod([NSFont systemFontOfSize:12].fontDescriptor.class, @selector(fontDescriptorWithDesign:), (IMP)hookFontDesign);
       watchWindows();
    }
    if (surfaceMax < 1 || isTinted) {
