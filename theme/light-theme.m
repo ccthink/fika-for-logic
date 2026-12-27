@@ -84,6 +84,21 @@
 // Logic cuts a region this far outside the visible area. A cut end is not the end of the region.
 #define VIEW_MARGIN 100
 #define SWATCH_SCALE 0.45
+// The loudness that the strokes follow is kept in steps of this many points, for each row of regions.
+#define LOUD_STEP 2.0
+#define LOUD_SLOTS 4096
+#define LOUD_ROWS 48
+#define LOUD_NONE INT_MIN
+// A change smaller than this many points, or this share of the peak, does not redraw a row.
+#define LOUD_CHANGE 1.5
+#define LOUD_CHANGE_SHARE 0.12
+// A take whose peak is lower than this is quiet throughout, so its strokes stay slim.
+#define LOUD_PEAK_MIN 14.0
+// A thin strip, such as the one under the playhead, teaches nothing new about a known part.
+#define LOUD_STRIP 40
+// At most this many redraws of a row for its loudness within this many seconds.
+#define LOUD_REDRAWS 6
+#define LOUD_REST 3.0
 #define SEAL_RED_MIN 1.7
 #define STREAK_WIDTH 0.28
 // A region outline has few curves. Waveforms have many.
@@ -856,6 +871,8 @@ static double regionPigment[3] = { 0.5, 0.5, 0.5 };
 static BOOL isContentDark = YES;
 // Parts of the look that fika-switches.txt beside the library can turn off, see readSwitches.
 static BOOL usePaper = YES, useNibHand = YES, useInk = YES, useLines = YES;
+// Whether the strokes of regions follow the loudness of the sound in them.
+static BOOL useSwell = YES;
 static BOOL isSelectionStrip(CGRect rect);
 static BOOL isPanArc(CGSize size);
 static void drawPencilBox(CGContextRef ctx, CGRect box);
@@ -998,8 +1015,9 @@ static void paintDab(CGContextRef ctx, CGRect box, const double *pigment, double
  * @param scale double - 1 for a region, less for a small stroke
  * @param hasStart BOOL - NO if the start is out of view
  * @param hasEnd BOOL - NO if the end is out of view
+ * @param swell const Swell * - the loudness along the stroke, or NULL for an even stroke
  */
-static void paintStroke(CGContextRef ctx, CGRect box, const double *pigment, double strength, double scale, BOOL hasStart, BOOL hasEnd) {
+static void paintStroke(CGContextRef ctx, CGRect box, const double *pigment, double strength, double scale, BOOL hasStart, BOOL hasEnd, const Swell *swell) {
    static CGImageRef tails[TAIL_KINDS];
    double points[TORN_POINTS_MAX * 2];
    CGRect seen = CGContextGetClipBoundingBox(ctx);
@@ -1009,7 +1027,7 @@ static void paintStroke(CGContextRef ctx, CGRect box, const double *pigment, dou
    CGColorRef color;
    // In a flipped view the smaller y is at the top. The start leans right at the top.
    int slant = CGContextGetCTM(ctx).d < 0 ? 1 : -1;
-   int count = strokeOutline(CGRectGetMinX(box), CGRectGetMinY(box), CGRectGetMaxX(box), CGRectGetMaxY(box), CGRectGetMinX(seen), CGRectGetMaxX(seen), scale, slant, hasStart, hasEnd, points);
+   int count = strokeOutline(CGRectGetMinX(box), CGRectGetMinY(box), CGRectGetMaxX(box), CGRectGetMaxY(box), CGRectGetMinX(seen), CGRectGetMaxX(seen), scale, slant, hasStart, hasEnd, swell, points);
 
    CGPathMoveToPoint(shape, NULL, points[0], points[1]);
    for (int i = 1; i < count; i++) {
@@ -1098,6 +1116,221 @@ static double tearOf(CGRect box) {
    return fmin(TEAR_DEPTH, fmin(box.size.height * TEAR_HEIGHT, box.size.width * TEAR_WIDTH));
 }
 
+// The loudness of one row of regions. A slot holds the step whose number, modulo the slots, is the
+// index, so the steps around the visible part stay known while Logic scrolls.
+typedef struct {
+   int y;
+   uint64_t used;
+   float height[LOUD_SLOTS], newHeight[LOUD_SLOTS];
+   int step[LOUD_SLOTS], newStep[LOUD_SLOTS];
+   double peak;
+   BOOL isNotes, isTouched, isLate;
+   CGRect box;
+   int redraws;
+   CFTimeInterval redrawStart;
+} LoudRow;
+
+static LoudRow *loudRows[LOUD_ROWS];
+static __weak NSView *loudView;
+static BOOL isLoudPending;
+
+static inline int loudSlot(int step) {
+   return ((step % LOUD_SLOTS) + LOUD_SLOTS) % LOUD_SLOTS;
+}
+
+// Finds the row at a height. With canMake, a new row takes the place of the one not used longest.
+static LoudRow *loudRowAt(int y, BOOL canMake) {
+   static uint64_t uses = 0;
+   int oldest = 0;
+
+   for (int i = 0; i < LOUD_ROWS; i++) {
+      if (loudRows[i] && loudRows[i]->y == y) {
+         loudRows[i]->used = ++uses;
+         return loudRows[i];
+      }
+      if (!loudRows[i] || (loudRows[oldest] && loudRows[i]->used < loudRows[oldest]->used)) {
+         oldest = i;
+      }
+   }
+   if (!canMake) {
+      return NULL;
+   }
+   loudRows[oldest] = loudRows[oldest] ?: malloc(sizeof(LoudRow));
+   if (loudRows[oldest]) {
+      LoudRow *row = loudRows[oldest];
+
+      memset(row, 0, sizeof(LoudRow));
+      for (int i = 0; i < LOUD_SLOTS; i++) {
+         row->step[i] = row->newStep[i] = LOUD_NONE;
+      }
+      row->y = y;
+      row->used = ++uses;
+   }
+   return loudRows[oldest];
+}
+
+/**
+ * Gives the loudness along a region, as far as Logic has drawn it before.
+ *
+ * @param ctx CGContextRef - the drawing context
+ * @param box CGRect - the box of the region
+ * @return const Swell * - the loudness, valid until the next call, or NULL if nothing is known
+ */
+static const Swell *swellOf(CGContextRef ctx, CGRect box) {
+   static float raw[LOUD_SLOTS], levels[LOUD_SLOTS];
+   static Swell swell;
+   LoudRow *row = useSwell ? loudRowAt((int)lround(box.origin.y), NO) : NULL;
+   CGRect seen = CGContextGetClipBoundingBox(ctx);
+   int from, to, known = 0;
+
+   if (!row || CGRectIsEmpty(seen)) {
+      return NULL;
+   }
+   // The smoothing reaches past the visible part. The same steps must come out in each redraw.
+   from = (int)floor(fmax(CGRectGetMinX(box), CGRectGetMinX(seen) - 260) / LOUD_STEP);
+   to = (int)ceil(fmin(CGRectGetMaxX(box), CGRectGetMaxX(seen) + 260) / LOUD_STEP);
+   to = to - from >= LOUD_SLOTS ? from + LOUD_SLOTS - 1 : to;
+   for (int step = from; step <= to; step++) {
+      int slot = loudSlot(step);
+
+      raw[step - from] = row->step[slot] == step ? row->height[slot] : -1;
+      known += row->step[slot] == step;
+   }
+   if (!known) {
+      return NULL;
+   }
+   swellLevels(raw, to - from + 1, row->isNotes, fmax(LOUD_PEAK_MIN, row->peak), levels);
+   swell = (Swell){ levels, from * LOUD_STEP, LOUD_STEP, to - from + 1 };
+   return &swell;
+}
+
+static void redrawLoudRow(const LoudRow *row) {
+   NSView *view = loudView;
+   CGRect seen = view ? view.visibleRect : CGRectZero;
+
+   [view setNeedsDisplayInRect:CGRectMake(seen.origin.x, row->box.origin.y, seen.size.width, row->box.size.height)];
+}
+
+// Keeps what the last drawing pass showed, and draws a row again if its loudness changed.
+static void settleLoudness(void) {
+   NSView *view = loudView;
+   CFTimeInterval now = CACurrentMediaTime();
+
+   isLoudPending = NO;
+   for (int i = 0; i < LOUD_ROWS; i++) {
+      LoudRow *row = loudRows[i];
+      double peak = 0, change;
+      int changed = 0, fresh = 0;
+
+      if (!row || !row->isTouched) {
+         continue;
+      }
+      row->isTouched = NO;
+      change = fmax(LOUD_CHANGE, row->peak * LOUD_CHANGE_SHARE);
+      for (int k = 0; k < LOUD_SLOTS; k++) {
+         if (row->newStep[k] == LOUD_NONE) {
+            continue;
+         }
+         if (row->step[k] != row->newStep[k]) {
+            fresh += 1;
+         } else if (fabs(row->height[k] - row->newHeight[k]) > change) {
+            changed += 1;
+         }
+      }
+      for (int k = 0; k < LOUD_SLOTS; k++) {
+         // Small differences come from the way that Logic groups the columns. They are left alone.
+         if (row->newStep[k] != LOUD_NONE && (changed > 3 || row->step[k] != row->newStep[k])) {
+            row->step[k] = row->newStep[k];
+            row->height[k] = row->newHeight[k];
+         }
+         row->newStep[k] = LOUD_NONE;
+         peak = row->step[k] == LOUD_NONE ? peak : fmax(peak, row->height[k]);
+      }
+      if (peak > row->peak * 1.1 || peak < row->peak * 0.6) {
+         row->peak = peak;
+         changed += 4;
+      }
+      if (now - row->redrawStart > LOUD_REST) {
+         row->redrawStart = now;
+         row->redraws = 0;
+      }
+      if ((changed <= 3 && !fresh) || !view) {
+         continue;
+      }
+      if (row->redraws < LOUD_REDRAWS) {
+         row->redraws += 1;
+         redrawLoudRow(row);
+      } else if (!row->isLate) {
+         // Fast scrolling uses up the redraws. One more comes after it, so that no stroke stays half done.
+         row->isLate = YES;
+         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.4 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            row->isLate = NO;
+            redrawLoudRow(row);
+         });
+      }
+   }
+}
+
+/**
+ * Notes the heights of a wave or of velocity bars that Logic draws in the last region.
+ *
+ * @param ctx CGContextRef - the drawing context
+ * @param rects const CGRect * - the columns
+ * @param count size_t - the number of columns
+ * @param isNotes BOOL - YES for velocity bars
+ */
+static void noteLoudness(CGContextRef ctx, const CGRect *rects, size_t count, BOOL isNotes) {
+   CGRect seen = CGRectIntersection(CGContextGetClipBoundingBox(ctx), regionBox);
+   LoudRow *row;
+   int from, to, unknown = 0;
+
+   if (!useSwell || !NSThread.isMainThread || !NSView.focusView || CGRectIsEmpty(seen)) {
+      return;
+   }
+   row = loudRowAt((int)lround(regionBox.origin.y), YES);
+   if (!row) {
+      return;
+   }
+   // Each column in this part comes with this pass, so a step without one is silent.
+   from = (int)ceil(CGRectGetMinX(seen) / LOUD_STEP) + 1;
+   to = (int)floor(CGRectGetMaxX(seen) / LOUD_STEP) - 1;
+   to = to - from >= LOUD_SLOTS ? from + LOUD_SLOTS - 1 : to;
+   for (int step = from; step <= to; step++) {
+      unknown += row->step[loudSlot(step)] != step;
+   }
+   if (to < from || (!unknown && seen.size.width < LOUD_STRIP)) {
+      return;
+   }
+   for (int step = from; step <= to; step++) {
+      int slot = loudSlot(step);
+
+      if (row->newStep[slot] != step) {
+         row->newStep[slot] = step;
+         row->newHeight[slot] = 0;
+      }
+   }
+   for (size_t i = 0; i < count; i++) {
+      CGRect column = CGRectStandardize(rects[i]);
+      int first = (int)floor(CGRectGetMinX(column) / LOUD_STEP), last = (int)floor((CGRectGetMaxX(column) - 0.01) / LOUD_STEP);
+
+      for (int step = first < from ? from : first; step <= last && step <= to; step++) {
+         int slot = loudSlot(step);
+
+         row->newHeight[slot] = (float)fmax(row->newHeight[slot], column.size.height);
+      }
+   }
+   row->isNotes = isNotes;
+   row->isTouched = YES;
+   row->box = regionBox;
+   loudView = NSView.focusView;
+   if (!isLoudPending) {
+      isLoudPending = YES;
+      dispatch_async(dispatch_get_main_queue(), ^{
+         settleLoudness();
+      });
+   }
+}
+
 /**
  * Draws a region path as a dab. Logic can fill and outline a region in one call or in two. A
  * fill becomes a dab, and the outline of that dab is then not drawn. If only the outline comes
@@ -1139,7 +1372,7 @@ static BOOL drawAsDab(CGContextRef ctx, CGPathDrawingMode mode, const CGFloat *f
          BOOL isCutRight = view.size.width > 0 && CGRectGetMaxX(box) >= CGRectGetMaxX(view) + VIEW_MARGIN - 2;
 
          traceDraw(isCutLeft ? isCutRight ? "cut-both" : "cut-left" : isCutRight ? "cut-right" : "whole", view.size, (CGFloat[]){ box.origin.x, CGRectGetMaxX(box), view.origin.x, CGRectGetMaxX(view) });
-         paintStroke(ctx, box, regionPigment, paintStrength * (isContentDark ? 1.25 : 2.3), 1, !isCutLeft, !isCutRight);
+         paintStroke(ctx, box, regionPigment, paintStrength * (isContentDark ? 1.25 : 2.3), 1, !isCutLeft, !isCutRight, swellOf(ctx, box));
       }
       if (!isStroke) {
          painted[next] = box;
@@ -1740,7 +1973,7 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
       CGFloat high = fmin(28, fmin(rect.size.width, rect.size.height) * 1.1), wide = high * 1.3;
 
       toPigment(rgb, pigment);
-      paintStroke(ctx, CGRectMake(NSMidX(rect) - wide / 2, NSMidY(rect) - high / 2, wide, high), pigment, 1.15, SWATCH_SCALE, YES, YES);
+      paintStroke(ctx, CGRectMake(NSMidX(rect) - wide / 2, NSMidY(rect) - high / 2, wide, high), pigment, 1.15, SWATCH_SCALE, YES, YES, NULL);
       return YES;
    }
    if (objc_getAssociatedObject(rep, &strokeKey)) {
@@ -1909,12 +2142,10 @@ static void interposeDrawPath(CGContextRef ctx, CGPathDrawingMode mode) {
       if (isRegionPass(ctx) && color && isLightColor(color) && isCalledBy("drawRegionFrame", 4)) {
          CGRect seen = CGContextGetClipBoundingBox(ctx);
 
-         // Logic clips the fill to the title strip. Only the stroke can show the whole frame.
+         // Logic clips the fill to the title strip and the stroke to the rest, so each draws its part.
          traceDraw(mode == kCGPathStroke ? "frame-clip" : "strip-clip", seen.size, NULL);
          CGContextBeginPath(ctx);
-         if (mode == kCGPathStroke) {
-            drawPencilBox(ctx, regionBox);
-         }
+         drawPencilBox(ctx, regionBox);
          return;
       }
       // The colored tile behind a track icon.
@@ -2145,6 +2376,11 @@ static void interposeFillRects(CGContextRef ctx, const CGRect *rects, size_t cou
 
       traceDraw("many-rects", first.size, fill && CGColorGetNumberOfComponents(fill) == 4 ? CGColorGetComponents(fill) : NULL);
       if (isRegionPass(ctx) && fill && isInRegionCode()) {
+         BOOL isWave = isCalledBy("CScalWave", 3);
+
+         if (isWave || (!isLightColor(fill) && isCalledBy("DrawMatrixNotes", 3))) {
+            noteLoudness(ctx, rects, count, !isWave);
+         }
          fillInRegion(ctx, rects, count, fill);
          return;
       }
@@ -2768,6 +3004,7 @@ static void readSwitches(void) {
    useNibHand = ![text containsString:@"no labels"];
    useInk = ![text containsString:@"no ink"];
    useLines = ![text containsString:@"no lines"];
+   useSwell = ![text containsString:@"no swell"];
    trace("switches paper %d labels %d ink %d lines %d", usePaper, useNibHand, useInk, useLines);
    isContentDark = useInk;
    if ([text containsString:@"no hand"]) {

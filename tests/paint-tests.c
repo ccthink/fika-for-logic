@@ -67,9 +67,9 @@ static void checkTorn(double x0, double w, double h) {
 }
 
 // The same checks for a calligraphy stroke, with and without its ends.
-static void checkStroke(double x0, double w, double h, int hasStart, int hasEnd) {
+static void checkStroke(double x0, double w, double h, int hasStart, int hasEnd, const Swell *swell) {
    static double points[TORN_POINTS_MAX * 2];
-   int isInside = 1, count = strokeOutline(x0, 40, x0 + w, 40 + h, x0 + w / 2 - 700, x0 + w / 2 + 700, 1, 1, hasStart, hasEnd, points);
+   int isInside = 1, count = strokeOutline(x0, 40, x0 + w, 40 + h, x0 + w / 2 - 700, x0 + w / 2 + 700, 1, 1, hasStart, hasEnd, swell, points);
 
    for (int i = 0; i < count; i++) {
       isInside = isInside && points[i * 2] >= x0 - 0.01 && points[i * 2] <= x0 + w + 0.01 && points[i * 2 + 1] >= 40 && points[i * 2 + 1] <= 40 + h;
@@ -93,10 +93,36 @@ int main(void) {
    printf("density steps: %d inside, %d at the seam\n", inside, across);
    check(across <= inside, "the density tile has no seam");
    free(density);
-   checkStroke(20, 250, 65, 1, 1);
-   checkStroke(20, 5, 12, 1, 1);
-   checkStroke(-100, 1348, 63, 0, 0);
-   checkStroke(-300, 90000, 400, 1, 1);
+   checkStroke(20, 250, 65, 1, 1, NULL);
+   checkStroke(20, 5, 12, 1, 1, NULL);
+   checkStroke(-100, 1348, 63, 0, 0, NULL);
+   checkStroke(-300, 90000, 400, 1, 1, NULL);
+   {
+      static float raw[700], levels[700];
+      Swell swell = { levels, -100, 2, 700 };
+
+      for (int notes = 0; notes < 2; notes++) {
+         int isInRange = 1;
+
+         for (int i = 0; i < 700; i++) {
+            raw[i] = i < 100 || i > 600 ? -1 : i < 350 ? 40 : 1;
+         }
+         swellLevels(raw, 700, notes, 40, levels);
+         for (int i = 0; i < 700; i++) {
+            isInRange = isInRange && levels[i] >= 0 && levels[i] <= 1.001;
+         }
+         check(isInRange, "the levels stay from 0 to 1");
+         check(levels[10] > 0.95 && levels[300] > 0.95, "a loud part is thick, also where it is not known yet");
+         check(levels[500] < 0.05 && levels[690] < 0.05, "a quiet part is thin");
+         checkStroke(-100, 1348, 63, 1, 1, &swell);
+         checkStroke(20, 5, 12, 1, 1, &swell);
+      }
+      for (int i = 0; i < 700; i++) {
+         raw[i] = -1;
+      }
+      swellLevels(raw, 700, 0, 40, levels);
+      check(fabs(levels[0] - levels[699]) < 0.001 && levels[0] > 0.7, "a stroke with no data is even");
+   }
    checkPicture(createTail(2), TAIL_WIDTH, TAIL_HEIGHT, 255, 0, "tail");
    checkPicture(createEnso(50, 50, 1, 1, 0), 50, 50, 255, 0, "enso");
    checkTorn(20, 250, 65);

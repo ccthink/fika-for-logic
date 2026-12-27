@@ -4,6 +4,7 @@
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
+#include <string.h>
 
 // The settings of the Fika look. The theme uses them until the launcher stores other values.
 #define FIKA_SURFACE 1.0
@@ -305,6 +306,91 @@ static uint8_t *createTail(uint32_t kind) {
    return out;
 }
 
+// The loudness along a stroke: count levels from 0 to 1, step points apart, from x0.
+typedef struct { const float *levels; double x0, step; int count; } Swell;
+
+#define SWELL_THIN 0.45
+// The dry end stays below this, or the bristles would leave loose spots of paint.
+#define SWELL_TAIL 0.72
+#define SWELL_FULL 1.10
+
+// The share of its usual thickness that a stroke has at x.
+static double swellAt(const Swell *swell, double x) {
+   double at = swell->count > 0 ? fmin(swell->count - 1, fmax(0, (x - swell->x0) / swell->step)) : 0;
+   int i = (int)at, next = i + 1 < swell->count ? i + 1 : i;
+   double level = swell->count > 0 ? swell->levels[i] + (swell->levels[next] - swell->levels[i]) * (at - i) : 1;
+
+   return SWELL_THIN + (SWELL_FULL - SWELL_THIN) * level;
+}
+
+/**
+ * Turns the heights of a wave, or of the velocity bars of notes, into smooth levels from 0 to 1.
+ *
+ * @param raw const float * - the heights, less than 0 where the height is not known yet
+ * @param count int - the number of heights
+ * @param isNotes int - 1 for velocity bars, which ring on for a while after each note
+ * @param peak double - the height that counts as loud
+ * @param out float * - the levels
+ */
+static void swellLevels(const float *raw, int count, int isNotes, double peak, float *out) {
+   float *work = malloc(sizeof(float) * (size_t)(count > 0 ? count : 1));
+   int radius = isNotes ? 2 : 5, last = -1;
+   double held = 0;
+
+   if (!work) {
+      return;
+   }
+   for (int i = 0; i < count; i++) {
+      double level = fmin(1, fmax(0, (raw[i] - 1) / fmax(2, peak - 1)));
+
+      out[i] = raw[i] < 0 ? -1 : (float)pow(level, isNotes ? 0.8 : 0.55);
+   }
+   // An unknown part takes the level of its nearest known neighbor. With none, the stroke is even.
+   for (int i = 0; i < count; i++) {
+      if (out[i] < 0) {
+         continue;
+      }
+      for (int k = last + 1; k < i; k++) {
+         out[k] = last < 0 || i - k < k - last ? out[i] : out[last];
+      }
+      last = i;
+   }
+   for (int k = last + 1; k < count; k++) {
+      out[k] = last < 0 ? 0.8f : out[last];
+   }
+   if (isNotes) {
+      for (int i = 0; i < count; i++) {
+         held = fmax(out[i], held * 0.955);
+         out[i] = (float)held;
+      }
+      held = 0;
+      for (int i = count - 1; i >= 0; i--) {
+         held = fmax(out[i], held * 0.7);
+         out[i] = (float)held;
+      }
+   } else {
+      for (int i = 0; i < count; i++) {
+         work[i] = 0;
+         for (int k = i < 3 ? 0 : i - 3; k <= i + 3 && k < count; k++) {
+            work[i] = (float)fmax(work[i], out[k]);
+         }
+      }
+      memcpy(out, work, sizeof(float) * (size_t)count);
+   }
+   for (int pass = 0; pass < 2; pass++) {
+      for (int i = 0; i < count; i++) {
+         double sum = 0;
+
+         for (int k = i - radius; k <= i + radius; k++) {
+            sum += out[k < 0 ? 0 : k >= count ? count - 1 : k];
+         }
+         work[i] = (float)(sum / (radius * 2 + 1));
+      }
+      memcpy(out, work, sizeof(float) * (size_t)count);
+   }
+   free(work);
+}
+
 /**
  * Makes the outline of one stroke of a calligraphy brush inside a rectangle: a slanted start
  * where the brush presses down, a nearly even body, and an end that lifts and narrows.
@@ -319,10 +405,11 @@ static uint8_t *createTail(uint32_t kind) {
  * @param slant int - 1 if the start leans right at y0, -1 if it leans right at y1
  * @param hasStart int - 0 if the start of the region is out of view
  * @param hasEnd int - 0 if the end of the region is out of view
+ * @param swell const Swell * - the loudness along the stroke, or NULL for an even stroke
  * @param points double * - room for TORN_POINTS_MAX pairs
  * @return int - the number of pairs
  */
-static int strokeOutline(double x0, double y0, double x1, double y1, double seeX0, double seeX1, double scale, int slant, int hasStart, int hasEnd, double *points) {
+static int strokeOutline(double x0, double y0, double x1, double y1, double seeX0, double seeX1, double scale, int slant, int hasStart, int hasEnd, const Swell *swell, double *points) {
    double w = x1 - x0, high = (y1 - y0) / 2, middle = (y0 + y1) / 2, press = fmin(18 * scale, w * 0.35), lift = fmin(150 * scale, w * 0.3);
    double from = fmin(x1, fmax(x0 + (hasStart ? press : 0), seeX0 - 20)), to = fmax(from, fmin(x1, seeX1 + 20)), step = fmax(3 * scale, (to - from) / 1500);
    uint32_t seed = (uint32_t)(int)floor(y0) * 7u + 5u;
@@ -334,6 +421,11 @@ static int strokeOutline(double x0, double y0, double x1, double y1, double seeX
          double slow = tileNoise(x / 170, 0.5, 4096, seed + (side > 0 ? 3 : 0)) - 0.5, rough = tileNoise(x / 9, 0.5, 4096, seed + (side > 0 ? 13 : 9)) - 0.5;
          double half = high * (0.83 + 0.12 * slow);
 
+         if (swell) {
+            double thick = swellAt(swell, x), dry = hasEnd ? smoothRange(0, 0.55, (x - (x1 - lift * 1.5)) / (lift * 1.5)) : 0;
+
+            half *= thick - fmax(0, thick - SWELL_TAIL) * dry;
+         }
          half *= hasStart ? 1 + 0.15 * exp(-pow((near - press * 1.3) / (press * 1.1), 2)) : 1;
          half *= hasEnd ? 1 - 0.36 * pow(tail, 1.7) : 1;
          points[count * 2] = x;
@@ -342,7 +434,7 @@ static int strokeOutline(double x0, double y0, double x1, double y1, double seeX
       }
       // Around the start, from the second edge back to the first.
       for (int i = 1; side > 0 && hasStart && from < x0 + press + 1 && i < arc; i++) {
-         double v = 1 - 2.0 * i / arc, edge = fmax(0, fabs(v) - 0.72) / 0.28, half = high * 0.9;
+         double v = 1 - 2.0 * i / arc, edge = fmax(0, fabs(v) - 0.72) / 0.28, half = high * 0.9 * (swell ? fmin(1, swellAt(swell, x0 + press)) : 1);
 
          points[count * 2] = fmax(x0, x0 + press * (0.42 - 0.4 * v * slant + 0.3 * edge * edge + 0.05 * (tileNoise(i * 0.9, 0.5, 512, seed) - 0.5)));
          points[count * 2 + 1] = middle + v * half;

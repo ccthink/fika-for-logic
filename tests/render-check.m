@@ -40,8 +40,8 @@ int main(int argc, const char **argv) {
       paintDab(ctx, CGRectMake(700, 40, 21, 21), (double[]){ 0.92, 0.75, 0.45 }, 1.5, 2.6, 21, 0, NULL);
       paintDab(ctx, CGRectMake(660, 98, 60, 6), SLIDER_PIGMENT, 1.1, 1.4, REGION_ROUND, 0, NULL);
       paintDab(ctx, CGRectMake(711, 92, 18, 18), SLIDER_PIGMENT, 2, 2, REGION_ROUND, 0, NULL);
-      paintStroke(ctx, CGRectMake(660, 130, 34, 27), (double[]){ 0.6, 0.76, 0.5 }, 1.15, SWATCH_SCALE, YES, YES);
-      paintStroke(ctx, CGRectMake(20, 345, 500, 63), (double[]){ 0.6, 0.76, 0.5 }, 1, 1, YES, YES);
+      paintStroke(ctx, CGRectMake(660, 130, 34, 27), (double[]){ 0.6, 0.76, 0.5 }, 1.15, SWATCH_SCALE, YES, YES, NULL);
+      paintStroke(ctx, CGRectMake(20, 345, 500, 63), (double[]){ 0.6, 0.76, 0.5 }, 1, 1, YES, YES, NULL);
       paintDab(ctx, CGRectMake(740, 40, 20, 20), SEAL_PIGMENT, 1.5, 1.6, 4, 0, NULL);
       image = createPaintImage(createEnso(50, 50, 1, 1, -M_PI / 2), 50, 50);
       CGContextDrawImage(ctx, CGRectMake(740, 90, 25, 25), image);
