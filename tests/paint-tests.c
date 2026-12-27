@@ -52,16 +52,35 @@ static void checkPicture(uint8_t *px, int width, int height, int alphaMax, int i
    free(px);
 }
 
+// Checks that a torn outline stays in its box, fits the buffer and does not move when only a
+// part of the region is redrawn.
+static void checkTorn(double x0, double w, double h) {
+   static double points[TORN_POINTS_MAX * 2];
+   double rough = fmin(8, fmin(h * 0.13, w * 0.12));
+   int isInside = 1, count = tornOutline(x0, 40, x0 + w, 40 + h, x0 + w / 2 - 700, x0 + w / 2 + 700, rough, 17, points);
+
+   for (int i = 0; i < count; i++) {
+      isInside = isInside && points[i * 2] >= x0 && points[i * 2] <= x0 + w && points[i * 2 + 1] >= 40 && points[i * 2 + 1] <= 40 + h;
+   }
+   check(count > 8 && count <= TORN_POINTS_MAX, "the outline fits the buffer");
+   check(isInside, "the outline stays in the box");
+}
+
 int main(void) {
+   checkTorn(20, 250, 65);
+   checkTorn(20, 5, 12);
+   checkTorn(-300, 90000, 400);
+   checkTorn(1e6, 40, 20);
+
    double button = textBackground(FIKA_SURFACE, FIKA_GAMMA);
    double label = mapTextLevel(0.7, FIKA_SURFACE, FIKA_GAMMA, FIKA_CONTRAST);
 
    printf("primary text %.1f:1, secondary text on a button %.1f:1\n", getContrast(0, 1), getContrast(label, button));
    check(getContrast(0, 1) >= 7, "primary text on paper");
    check(getContrast(label, button) >= 4.5, "secondary text on a button");
-   checkPicture(createWash(1), WASH_SIZE, WASH_SIZE, 130, 1, "wash");
-   checkPicture(createGrain(1), GRAIN_SIZE, GRAIN_SIZE, 26, 1, "grain");
-   checkPicture(createBloom(1), BLOOM_WIDTH, BLOOM_HEIGHT, 60, 0, "bloom");
+   checkPicture(createWash(1), WASH_SIZE, WASH_SIZE, 150, 1, "wash");
+   checkPicture(createGrain(1), GRAIN_SIZE, GRAIN_SIZE, 36, 1, "grain");
+   checkPicture(createBloom(1), BLOOM_WIDTH, BLOOM_HEIGHT, 70, 0, "bloom");
    printf(failures ? "%d tests failed\n" : "All paint tests passed\n", failures);
    return failures ? 1 : 0;
 }

@@ -2,17 +2,17 @@
 
 A watercolor look for Logic Pro 13: warm paper, brown ink in place of black, rounded letters, and regions that look like dried paint. It is an adapted copy of [I See Logic Pro](https://github.com/karlingen/i-see-logic-pro) (MIT license, see `LICENSE`), which does the hard work of making Logic Pro light.
 
-**Status: not yet built or run on a Mac.** The paint engine is tested. The code that connects it to Logic Pro is only checked for errors against stand-in headers.
+**Status:** version 1 runs on Logic Pro 13.0.1. Version 2 (dabs, buttons, sliders) is new.
 
 ## Try it
 
 You need an Apple silicon Mac, Logic Pro 13.0.1 bought once (not Creator Studio), and the Xcode Command Line Tools (`xcode-select --install`). In Terminal, from this folder:
 
 ```sh
-xattr -dr com.apple.quarantine .
-tests/run.sh && app/build.sh
-open "app/Fika for Logic.app"
+sh fika.sh
 ```
+
+This builds the app, runs the tests, draws a test picture in `check/` and opens the launcher. `sh fika.sh log` copies notes about the drawing calls of the last session into `check/`. The notes hold shapes and sizes only.
 
 Quit Logic Pro, select Fika, and click Start Logic Pro. Use a copy of a project for the first test. To go back, start Logic Pro from the Dock.
 
@@ -21,8 +21,9 @@ The Paint slider sets the strength. At None, you have the plain light theme. Set
 ## What Fika adds
 
 - `theme/watercolor.h`: the paint engine. It makes the wash, grain and corner color pictures.
-- `paintRegion` in `theme/light-theme.m`: softens the hue of each region, adds pools of pigment and a dark dried rim. Edges stay exact, because they show timing.
-- `paintWindow`: lays paper over large windows with two layers that take no clicks.
+- `drawAsDab` and `paintDab` in `theme/light-theme.m`: draw each region as a brush mark. The paint stays inside the exact box.
+- `copyPaintedPiece` and `paintControl`: clear the boxes of track buttons, put a dab behind active ones, and turn volume sliders into a line with a drop.
+- `paintWindow`: lays paper over large windows with a view that takes no clicks.
 - `roundedFont`: uses the rounded system font for labels that Logic Pro asks AppKit for.
 - `tests/paint-tests.c`: tests for contrast, opacity and seams.
 

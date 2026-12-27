@@ -58,7 +58,7 @@
 #define REGION_PAINT_HEIGHT 12
 #define REGION_PAINT_WIDTH 4
 // How much of the hue of a region the paint takes away at full strength.
-#define PIGMENT_MUTE 0.45
+#define PIGMENT_MUTE 0.3
 // The rim where wet paint dries. A clip hides the outer half of each line.
 #define RIM_DARKEN 0.45
 #define RIM_WIDE 8
@@ -66,17 +66,36 @@
 #define RIM_THIN 3
 #define RIM_THIN_ALPHA 0.35
 // Points per tile, half the pixels of the tile, for a sharp picture on a Retina display.
-#define TILE_POINTS 256
+#define WASH_POINTS 512
+#define GRAIN_POINTS 256
+// The teeth of a torn region edge, in points, and as a share of the height and the width.
+#define TEAR_DEPTH 8
+#define TEAR_HEIGHT 0.13
+#define TEAR_WIDTH 0.12
+#define REGION_ROUND 17
+// The longest dry streak at the end of a region, in points and as a share of the width.
+#define STREAK_REACH 46
+#define STREAK_WIDTH 0.28
+// A region outline has few curves. Waveforms have many.
+#define REGION_PATH_MAX 24
+#define REGION_FILL_ALPHA_MIN 0.9
+#define DAB_MEMORY 4
+#define DAB_MATCH 3
+// A header button is a start, a center and an end piece. Only the center is this wide.
+#define BUTTON_CENTER_MIN 10
+#define BUTTON_COVERAGE_MIN 0.5
+// Half the thickness of the line of a volume slider, as a share of the image height.
+#define STROKE_HALF 0.13
+#define TRACE_LINES_MAX 160
 // Smaller windows, such as most plug-ins and dialogs, get no paper.
 #define PAPER_WINDOW_WIDTH 700
 #define PAPER_WINDOW_HEIGHT 300
-#define PAPER_LAYER_DEPTH 1000
 
 // A pale blue, because list text is black in this theme.
 static const CGFloat FOCUSED_ROW_COLOR[3] = { 0.72, 0.84, 0.96 };
 
 typedef struct { uintptr_t start; uintptr_t end; } ImageRange;
-typedef enum { STYLE_PLAIN, STYLE_SLOT, STYLE_WELL, STYLE_KNOB, STYLE_THUMB, STYLE_WHITE } ImageStyle;
+typedef enum { STYLE_PLAIN, STYLE_SLOT, STYLE_WELL, STYLE_KNOB, STYLE_THUMB, STYLE_WHITE, STYLE_BUTTON, STYLE_STROKE, STYLE_DROP } ImageStyle;
 
 static ImageRange logicRanges[MAX_RANGES];
 // The Logic Pro bundle path with a slash at the end. The app can have any file name.
@@ -97,6 +116,10 @@ static CGFloat tint[3] = { 1, 1, 1 };
 static BOOL isTinted = NO;
 // The strength of the paint and paper of the Fika look. 0 gives the plain light theme.
 static double paintStrength = 0;
+// The paper behind the tracks. The torn rim of a region gets it if Logic filled the region first.
+static const CGFloat TRACK_PAPER[4] = { 0.951, 0.935, 0.894, 1 };
+static const double SLIDER_PIGMENT[3] = { 0.78, 0.47, 0.34 };
+static const double SLIDER_LINE[3] = { 0.76, 0.70, 0.60 };
 static NSAppearance *trueAqua;
 static CGColorSpaceRef srgbSpace;
 static NSString *outDir;
@@ -269,7 +292,7 @@ static IMP origCalWhite, origDevWhite, origWhite, origGenWhite;
 static IMP origCalRGB, origDevRGB, origRGB, origSRGB;
 static IMP origBlack, origWhiteColor, origDarkGray, origLightGray, origGray;
 
-static char mappedKey, bevelKey, whiteKey, paperKey;
+static char mappedKey, bevelKey, whiteKey, paperKey, dabKey, strokeKey, dropKey;
 static BOOL isOnBevel;
 static CGRect coloredBevel;
 static NSSet<NSString *> *singleAppearanceNames;
@@ -574,6 +597,214 @@ static NSColor *hookTertiaryLabel(id cls, SEL sel) {
    return [NSColor colorWithSRGBRed:0 green:0 blue:0 alpha:TERTIARY_LABEL_ALPHA];
 }
 
+static void freePixels(void *info, const void *data, size_t size) {
+   free((void *)data);
+}
+
+/**
+ * Makes an image from the pixels of the paint engine. The image frees the pixels.
+ *
+ * @param px uint8_t * - premultiplied RGBA pixels, or NULL
+ * @param width size_t - the width in pixels
+ * @param height size_t - the height in pixels
+ * @return CGImageRef - a retained image, or NULL
+ */
+static CGImageRef createPaintImage(uint8_t *px, size_t width, size_t height) {
+   CGDataProviderRef data = px ? CGDataProviderCreateWithData(NULL, px, width * height * 4, freePixels) : NULL;
+   CGImageRef image;
+
+   if (!data) {
+      return NULL;
+   }
+   image = CGImageCreate(width, height, 8, 32, width * 4, srgbSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast, data, NULL, true, kCGRenderingIntentDefault);
+   CGDataProviderRelease(data);
+   return image;
+}
+
+// Notes for the developer, see writeTrace. They hold shapes and sizes of drawing calls only.
+static NSMutableString *traceText;
+static int traceLines = 0;
+
+static void __attribute__((format(printf, 1, 2))) trace(const char *format, ...) {
+   char line[200];
+   va_list values;
+
+   if (traceLines >= TRACE_LINES_MAX) {
+      return;
+   }
+   va_start(values, format);
+   vsnprintf(line, sizeof(line), format, values);
+   va_end(values);
+   traceText = traceText ?: [NSMutableString string];
+   [traceText appendFormat:@"%s\n", line];
+   traceLines += 1;
+}
+
+/**
+ * Paints a dab of watercolor inside a rectangle: a torn outline, pools of pigment and a dark
+ * dried rim.
+ *
+ * @param ctx CGContextRef - the drawing context
+ * @param box CGRect - the rectangle, which the paint never leaves
+ * @param fill const CGFloat * - the red, green and blue of the paint
+ * @param rough double - the depth of the torn edge
+ * @param round double - the corner radius
+ * @param reach double - the longest dry streak at the right end, or 0
+ * @param covered CGPathRef - the flat shape that Logic already drew, or NULL. The part of it
+ *    outside the dab becomes paper again.
+ */
+static void paintDab(CGContextRef ctx, CGRect box, const CGFloat *fill, double rough, double round, double reach, CGPathRef covered) {
+   static CGImageRef wash;
+   static dispatch_once_t once;
+   double points[TORN_POINTS_MAX * 2];
+   CGRect seen = CGContextGetClipBoundingBox(ctx);
+   CGFloat gray = 0.3 * fill[0] + 0.59 * fill[1] + 0.11 * fill[2], keep = 1 - PIGMENT_MUTE * paintStrength;
+   CGFloat paint[4] = { gray + (fill[0] - gray) * keep, gray + (fill[1] - gray) * keep, gray + (fill[2] - gray) * keep, 1 };
+   CGFloat rim[4] = { fill[0] * RIM_DARKEN, fill[1] * RIM_DARKEN, fill[2] * RIM_DARKEN, 0 };
+   CGMutablePathRef torn = CGPathCreateMutable();
+   CGColorRef color;
+   int count;
+
+   dispatch_once(&once, ^{
+      wash = createPaintImage(createWash(paintStrength), WASH_SIZE, WASH_SIZE);
+   });
+   count = tornOutline(CGRectGetMinX(box), CGRectGetMinY(box), CGRectGetMaxX(box), CGRectGetMaxY(box), CGRectGetMinX(seen), CGRectGetMaxX(seen), rough, round, points);
+   CGPathMoveToPoint(torn, NULL, points[0], points[1]);
+   for (int i = 1; i < count; i++) {
+      CGPathAddLineToPoint(torn, NULL, points[i * 2], points[i * 2 + 1]);
+   }
+   CGPathCloseSubpath(torn);
+   CGContextSaveGState(ctx);
+   CGContextSetBlendMode(ctx, kCGBlendModeNormal);
+   if (covered) {
+      color = CGColorCreate(srgbSpace, TRACK_PAPER);
+      CGContextSetFillColorWithColor(ctx, color);
+      CGContextBeginPath(ctx);
+      CGContextAddPath(ctx, covered);
+      CGContextFillPath(ctx);
+      CGColorRelease(color);
+   }
+   CGContextBeginPath(ctx);
+   CGContextAddPath(ctx, torn);
+   CGContextClip(ctx);
+   color = CGColorCreate(srgbSpace, paint);
+   CGContextSetFillColorWithColor(ctx, color);
+   CGContextFillRect(ctx, box);
+   CGColorRelease(color);
+   if (wash) {
+      CGContextDrawTiledImage(ctx, CGRectMake(0, 0, WASH_POINTS, WASH_POINTS), wash);
+   }
+   CGContextSetLineDash(ctx, 0, NULL, 0);
+   CGContextSetLineJoin(ctx, kCGLineJoinRound);
+   for (int i = 0; i < 2; i++) {
+      rim[3] = (i == 0 ? RIM_WIDE_ALPHA : RIM_THIN_ALPHA) * paintStrength;
+      color = CGColorCreate(srgbSpace, rim);
+      CGContextSetStrokeColorWithColor(ctx, color);
+      CGContextSetLineWidth(ctx, i == 0 ? RIM_WIDE : RIM_THIN);
+      CGContextAddPath(ctx, torn);
+      CGContextStrokePath(ctx);
+      CGColorRelease(color);
+   }
+   CGContextSetLineCap(ctx, kCGLineCapRound);
+   for (int i = 0; reach > 0 && CGRectGetMaxX(seen) > CGRectGetMaxX(box) - reach && i * STREAK_GAP < box.size.height; i++) {
+      Streak streak = dryStreak(i, CGRectGetMinY(box), CGRectGetMaxX(box), reach);
+
+      // Two lines, a long faint one and a short strong one, give the streak a soft start.
+      for (int half = 1; half <= 2; half++) {
+         CGFloat paper[4] = { TRACK_PAPER[0], TRACK_PAPER[1], TRACK_PAPER[2], streak.alpha * half / 2 * paintStrength };
+
+         color = CGColorCreate(srgbSpace, paper);
+         CGContextSetStrokeColorWithColor(ctx, color);
+         CGContextSetLineWidth(ctx, streak.width);
+         CGContextMoveToPoint(ctx, CGRectGetMaxX(box) - streak.length / half, streak.y);
+         CGContextAddLineToPoint(ctx, CGRectGetMaxX(box), streak.y);
+         CGContextStrokePath(ctx);
+         CGColorRelease(color);
+      }
+   }
+   CGContextRestoreGState(ctx);
+   CGPathRelease(torn);
+}
+
+static void countElement(void *info, const CGPathElement *element) {
+   *(int *)info += 1;
+}
+
+/**
+ * Returns whether a path has the size and shape of a region. A fade is a triangle and a
+ * waveform has many points, so both fail.
+ *
+ * @param path CGPathRef - the path
+ * @param box CGRect - its bounding box
+ * @return BOOL - YES for a filled box, with or without round corners
+ */
+static BOOL isRegionShape(CGPathRef path, CGRect box) {
+   int count = 0;
+   CGFloat dx = box.size.width * 0.2, dy = box.size.height * 0.2;
+
+   if (box.size.height < REGION_PAINT_HEIGHT || box.size.width < REGION_PAINT_WIDTH) {
+      return NO;
+   }
+   CGPathApply(path, &count, countElement);
+   if (count > REGION_PATH_MAX) {
+      return NO;
+   }
+   for (int i = 0; i < 4; i++) {
+      CGPoint corner = CGPointMake(i & 1 ? CGRectGetMinX(box) + dx : CGRectGetMaxX(box) - dx, i & 2 ? CGRectGetMinY(box) + dy : CGRectGetMaxY(box) - dy);
+
+      if (!CGPathContainsPoint(path, NULL, corner, true)) {
+         return NO;
+      }
+   }
+   return YES;
+}
+
+static double tearOf(CGRect box) {
+   return fmin(TEAR_DEPTH, fmin(box.size.height * TEAR_HEIGHT, box.size.width * TEAR_WIDTH));
+}
+
+/**
+ * Draws a region path as a dab. Logic can fill and outline a region in one call or in two. A
+ * fill becomes a dab, and the outline of that dab is then not drawn. If only the outline comes
+ * through here, the flat fill is already on the page, so the dab covers it.
+ *
+ * @param ctx CGContextRef - the drawing context, whose current path is the region
+ * @param mode CGPathDrawingMode - the drawing mode that Logic asked for
+ * @param fill const CGFloat * - the fill color, with alpha
+ * @return BOOL - YES if the call is done, or NO if Logic's own drawing must run
+ */
+static BOOL drawAsDab(CGContextRef ctx, CGPathDrawingMode mode, const CGFloat *fill) {
+   static CGRect painted[DAB_MEMORY];
+   static int next = 0;
+   BOOL isFill = mode == kCGPathFill || mode == kCGPathEOFill, isStroke = mode == kCGPathStroke;
+   CGPathRef path = CGContextCopyPath(ctx);
+   CGRect box = path ? CGPathGetBoundingBox(path) : CGRectNull;
+   BOOL isShape = path && isRegionShape(path, box), isKnown = NO;
+
+   if (path && box.size.height >= REGION_PAINT_HEIGHT) {
+      trace("region path mode=%d shape=%d box=%.0f,%.0f %.0fx%.0f fill=%.2f,%.2f,%.2f,%.2f", (int)mode, isShape, box.origin.x, box.origin.y, box.size.width, box.size.height, fill[0], fill[1], fill[2], fill[3]);
+   }
+   if (!isShape || (isFill && fill[3] < REGION_FILL_ALPHA_MIN)) {
+      CGPathRelease(path);
+      return NO;
+   }
+   for (int i = 0; isStroke && i < DAB_MEMORY; i++) {
+      isKnown = isKnown || (fabs(painted[i].origin.x - box.origin.x) < DAB_MATCH && fabs(painted[i].origin.y - box.origin.y) < DAB_MATCH
+         && fabs(painted[i].size.width - box.size.width) < DAB_MATCH && fabs(painted[i].size.height - box.size.height) < DAB_MATCH);
+   }
+   if (!isKnown) {
+      paintDab(ctx, box, fill, tearOf(box), REGION_ROUND, fmin(STREAK_REACH, box.size.width * STREAK_WIDTH), isStroke ? path : NULL);
+      if (!isStroke) {
+         painted[next] = box;
+         next = (next + 1) % DAB_MEMORY;
+      }
+   }
+   // CGContextDrawPath ends the current path, so this must too.
+   CGContextBeginPath(ctx);
+   CGPathRelease(path);
+   return YES;
+}
+
 /**
  * Recolors one premultiplied pixel of a track header knob to match the Mixer knob. The ring
  * is black, the cap is gray and the pointer is white.
@@ -662,11 +893,88 @@ static CGImageRef copyRecoloredImage(CGImageRef image, ImageStyle style) {
    return result;
 }
 
+/**
+ * Makes the painted version of a piece of a track header control. A gray button piece becomes
+ * clear. A colored piece keeps its color for the dab that hookRepDraw paints, and its pixels
+ * are a plain wash, so that an active button always shows.
+ *
+ * @param image CGImageRef - the source image
+ * @param style ImageStyle * - STYLE_BUTTON, STYLE_STROKE or STYLE_DROP. A glyph is not a piece
+ *    of a button, so its style becomes STYLE_PLAIN.
+ * @param dab NSArray<NSNumber *> ** - gets the color of an active button
+ * @return CGImageRef - a retained image, or NULL
+ */
+static CGImageRef copyPaintedPiece(CGImageRef image, ImageStyle *style, NSArray<NSNumber *> **dab) {
+   size_t width = CGImageGetWidth(image), height = CGImageGetHeight(image), filled = 0;
+   double sum[4] = { 0, 0, 0, 0 };
+   BOOL isColored;
+   CGContextRef ctx;
+   CGImageRef result;
+   uint8_t *px;
+   size_t row;
+
+   if (*style == STYLE_DROP) {
+      return createPaintImage(createDrop((int)width, (int)height, SLIDER_PIGMENT), width, height);
+   }
+   ctx = CGBitmapContextCreate(NULL, width, height, 8, width * 4, srgbSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+   if (!ctx) {
+      return NULL;
+   }
+   CGContextDrawImage(ctx, CGRectMake(0, 0, width, height), image);
+   px = CGBitmapContextGetData(ctx);
+   row = CGBitmapContextGetBytesPerRow(ctx);
+   for (size_t y = 0; y < height; y++) {
+      for (size_t x = 0; x < width; x++) {
+         uint8_t *p = px + y * row + x * 4;
+
+         filled += p[3] > 0;
+         for (int c = 0; c < 4; c++) {
+            sum[c] += p[c];
+         }
+      }
+   }
+   if (*style == STYLE_BUTTON && (double)filled < BUTTON_COVERAGE_MIN * (double)(width * height)) {
+      *style = STYLE_PLAIN;
+      CGContextRelease(ctx);
+      return NULL;
+   }
+   isColored = fmax(sum[0], fmax(sum[1], sum[2])) - fmin(sum[0], fmin(sum[1], sum[2])) > sum[3] * BEVEL_SPREAD_MIN;
+   if (*style == STYLE_BUTTON && isColored) {
+      *dab = @[ @(sum[0] / sum[3]), @(sum[1] / sum[3]), @(sum[2] / sum[3]) ];
+   }
+   for (size_t y = 0; y < height; y++) {
+      double far = fabs((y + 0.5) / height - 0.5), line = 1 - smoothRange(STROKE_HALF - 0.05, STROKE_HALF + 0.03, far);
+
+      for (size_t x = 0; x < width; x++) {
+         uint8_t *p = px + y * row + x * 4;
+
+         if (*style == STYLE_STROKE) {
+            // The original opacity keeps the ends of the slider round.
+            putPixel(p, SLIDER_LINE, p[3] > 0 ? line * 0.75 : 0);
+         } else if (!isColored) {
+            memset(p, 0, 4);
+         }
+      }
+   }
+   result = CGBitmapContextCreateImage(ctx);
+   CGContextRelease(ctx);
+   return result;
+}
+
 static NSBitmapImageRep *recoloredRep(NSImageRep *rep, ImageStyle style) {
    NSRect bounds = NSMakeRect(0, 0, rep.pixelsWide, rep.pixelsHigh);
    CGImageRef source = [rep CGImageForProposedRect:&bounds context:nil hints:nil];
-   CGImageRef changed = source ? copyRecoloredImage(source, style) : NULL;
+   CGImageRef changed = NULL;
    NSBitmapImageRep *replacement;
+   NSArray<NSNumber *> *dab = nil;
+
+   if (source && style >= STYLE_BUTTON) {
+      changed = copyPaintedPiece(source, &style, &dab);
+      trace("piece style=%d size=%.0fx%.0f colored=%d", (int)style, rep.size.width, rep.size.height, dab != nil);
+   }
+   if (source && style < STYLE_BUTTON) {
+      changed = copyRecoloredImage(source, style);
+   }
 
    if (!changed) {
       return nil;
@@ -675,6 +983,12 @@ static NSBitmapImageRep *recoloredRep(NSImageRep *rep, ImageStyle style) {
    replacement.size = rep.size;
    // The rep hook must not change a replacement a second time.
    objc_setAssociatedObject(replacement, &mappedKey, [NSNull null], OBJC_ASSOCIATION_RETAIN);
+   if (style == STYLE_BUTTON) {
+      objc_setAssociatedObject(replacement, &bevelKey, @(dab != nil), OBJC_ASSOCIATION_RETAIN);
+      objc_setAssociatedObject(replacement, &dabKey, dab, OBJC_ASSOCIATION_RETAIN);
+   } else if (style == STYLE_STROKE || style == STYLE_DROP) {
+      objc_setAssociatedObject(replacement, style == STYLE_DROP ? &dropKey : &strokeKey, @YES, OBJC_ASSOCIATION_RETAIN);
+   }
    CGImageRelease(changed);
    recoloredImages += 1;
    return replacement;
@@ -788,7 +1102,13 @@ static ImageStyle drawStyle(NSSize size) {
       return STYLE_KNOB;
    }
    if (size.height == VOLUME_IMAGE_HEIGHT && isCalledFrom(trackHeaderDraw, (ImageRange){ 0, 0 })) {
+      if (paintStrength > 0) {
+         return size.width == VOLUME_IMAGE_HEIGHT ? STYLE_DROP : STYLE_STROKE;
+      }
       return size.width == VOLUME_IMAGE_HEIGHT ? STYLE_THUMB : STYLE_WELL;
+   }
+   if (paintStrength > 0 && size.height == BUTTON_IMAGE_HEIGHT && isCalledFrom(trackHeaderDraw, (ImageRange){ 0, 0 })) {
+      return STYLE_BUTTON;
    }
    return STYLE_PLAIN;
 }
@@ -919,6 +1239,51 @@ static NSImageRep *repOnBevel(NSImageRep *rep, NSImageRep *shown, NSRect rect) {
 }
 
 /**
+ * Paints the parts of a track header control that a picture cannot hold: the dab behind an
+ * active button, and the wet paint between the start of a slider and its drop.
+ *
+ * @param rep NSImageRep * - the rep that is about to be drawn
+ * @param rect NSRect - the destination
+ * @return BOOL - YES if the paint replaces the rep
+ */
+static BOOL paintControl(NSImageRep *rep, NSRect rect) {
+   // The start of the last slider line, in device space, because the pieces come one by one.
+   static CGRect line;
+   NSArray<NSNumber *> *dab = objc_getAssociatedObject(rep, &dabKey);
+   CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
+
+   if (!ctx) {
+      return NO;
+   }
+   if (dab) {
+      if (rect.size.width >= BUTTON_CENTER_MIN) {
+         CGFloat fill[3] = { dab[0].doubleValue, dab[1].doubleValue, dab[2].doubleValue };
+
+         paintDab(ctx, CGRectInset(rect, -2, 1), fill, 3, BUTTON_IMAGE_HEIGHT, 0, NULL);
+      }
+      return YES;
+   }
+   if (objc_getAssociatedObject(rep, &strokeKey)) {
+      CGRect device = deviceRect(rect);
+
+      if (fabs(CGRectGetMidY(line) - CGRectGetMidY(device)) > 1 || device.origin.x < line.origin.x) {
+         line = device;
+      }
+   } else if (objc_getAssociatedObject(rep, &dropKey)) {
+      CGRect device = deviceRect(rect);
+      CGFloat fill[3] = { SLIDER_PIGMENT[0], SLIDER_PIGMENT[1], SLIDER_PIGMENT[2] };
+
+      if (fabs(CGRectGetMidY(line) - CGRectGetMidY(device)) <= 1 && line.origin.x < device.origin.x) {
+         CGRect start = CGContextConvertRectToUserSpace(ctx, line);
+         CGFloat x = CGRectGetMinX(start) + 1, half = rect.size.height * STROKE_HALF + 0.8;
+
+         paintDab(ctx, CGRectMake(x, NSMidY(rect) - half, NSMidX(rect) - x, half * 2), fill, 1.4, REGION_ROUND, 0, NULL);
+      }
+   }
+   return NO;
+}
+
+/**
  * Draws the recolored copy of a small image rep, made once per rep. MADrawingThreePartImage
  * draws the center of some buttons from the rep directly, so the NSImage hooks miss it.
  *
@@ -941,6 +1306,9 @@ static BOOL hookRepDraw(NSImageRep *rep, SEL sel, NSRect rect, NSRect from, NSCo
    // Most button pieces and glyphs reach this method through NSImage, with an AppKit caller.
    if (isSmall) {
       shown = repOnBevel(rep, shown, rect);
+   }
+   if (isSmall && paintStrength > 0 && paintControl(shown, rect)) {
+      return YES;
    }
    return ((RepDraw)origRepDraw)(shown, sel, rect, from, op, fraction, flipped, hints);
 }
@@ -975,79 +1343,6 @@ static void interposeThreePart(NSRect frame, NSImage *start, NSImage *center, NS
    NSDrawThreePartImage(frame, start, center, end, vertical, op, fraction, flipped);
 }
 
-static void freePixels(void *info, const void *data, size_t size) {
-   free((void *)data);
-}
-
-/**
- * Makes an image from the pixels of the paint engine. The image frees the pixels.
- *
- * @param px uint8_t * - premultiplied RGBA pixels, or NULL
- * @param width size_t - the width in pixels
- * @param height size_t - the height in pixels
- * @return CGImageRef - a retained image, or NULL
- */
-static CGImageRef createPaintImage(uint8_t *px, size_t width, size_t height) {
-   CGDataProviderRef data = px ? CGDataProviderCreateWithData(NULL, px, width * height * 4, freePixels) : NULL;
-   CGImageRef image;
-
-   if (!data) {
-      return NULL;
-   }
-   image = CGImageCreate(width, height, 8, 32, width * 4, srgbSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast, data, NULL, true, kCGRenderingIntentDefault);
-   CGDataProviderRelease(data);
-   return image;
-}
-
-/**
- * Paints a watercolor wash inside a region that Logic has drawn. The hue softens, the pigment
- * gathers in pools, and the rim dries dark. The region keeps its exact shape, because its edges
- * show the timing of the music.
- *
- * @param ctx CGContextRef - the drawing context
- * @param path CGPathRef - the outline of the region
- * @param fill const CGFloat * - the red, green and blue of the region
- */
-static void paintRegion(CGContextRef ctx, CGPathRef path, const CGFloat *fill) {
-   static CGImageRef wash;
-   static dispatch_once_t once;
-   CGRect box = CGPathGetBoundingBox(path);
-   CGFloat mute[4] = { 0.5, 0.5, 0.5, PIGMENT_MUTE * paintStrength };
-   CGFloat rim[4] = { fill[0] * RIM_DARKEN, fill[1] * RIM_DARKEN, fill[2] * RIM_DARKEN, RIM_WIDE_ALPHA * paintStrength };
-   CGColorRef color;
-
-   if (box.size.height < REGION_PAINT_HEIGHT || box.size.width < REGION_PAINT_WIDTH) {
-      return;
-   }
-   dispatch_once(&once, ^{
-      wash = createPaintImage(createWash(paintStrength), WASH_SIZE, WASH_SIZE);
-   });
-   CGContextSaveGState(ctx);
-   CGContextBeginPath(ctx);
-   CGContextAddPath(ctx, path);
-   CGContextClip(ctx);
-   color = CGColorCreate(srgbSpace, mute);
-   CGContextSetBlendMode(ctx, kCGBlendModeSaturation);
-   CGContextSetFillColorWithColor(ctx, color);
-   CGContextFillRect(ctx, box);
-   CGColorRelease(color);
-   CGContextSetBlendMode(ctx, kCGBlendModeNormal);
-   if (wash) {
-      CGContextDrawTiledImage(ctx, CGRectMake(0, 0, TILE_POINTS, TILE_POINTS), wash);
-   }
-   CGContextSetLineDash(ctx, 0, NULL, 0);
-   for (int i = 0; i < 2; i++) {
-      rim[3] = (i == 0 ? RIM_WIDE_ALPHA : RIM_THIN_ALPHA) * paintStrength;
-      color = CGColorCreate(srgbSpace, rim);
-      CGContextSetStrokeColorWithColor(ctx, color);
-      CGContextSetLineWidth(ctx, i == 0 ? RIM_WIDE : RIM_THIN);
-      CGContextAddPath(ctx, path);
-      CGContextStrokePath(ctx);
-      CGColorRelease(color);
-   }
-   CGContextRestoreGState(ctx);
-}
-
 /**
  * Draws a path. CRegionUI::colorOfOutline() returns a fixed black, so no color hook sees the
  * region outline. The region draw functions reach this call through GC::drawPath and
@@ -1072,21 +1367,18 @@ static void interposeDrawPath(CGContextRef ctx, CGPathDrawingMode mode) {
    if (count == 4) {
       const CGFloat *c = CGColorGetComponents(fill);
       CGFloat values[4] = { c[0] * REGION_OUTLINE_DARKEN, c[1] * REGION_OUTLINE_DARKEN, c[2] * REGION_OUTLINE_DARKEN, c[3] };
-      CGFloat pigment[3] = { c[0], c[1], c[2] };
-      CGColorRef outline = CGColorCreate(srgbSpace, values);
-      BOOL isOutline = mode != kCGPathFill && mode != kCGPathEOFill;
-      // Drawing ends the current path, so the paint needs a copy.
-      CGPathRef path = paintStrength > 0 && isOutline ? CGContextCopyPath(ctx) : NULL;
+      CGFloat pigment[4] = { c[0], c[1], c[2], c[3] };
+      CGColorRef outline;
 
+      if (paintStrength > 0 && drawAsDab(ctx, mode, pigment)) {
+         return;
+      }
+      outline = CGColorCreate(srgbSpace, values);
       CGContextSaveGState(ctx);
       CGContextSetStrokeColorWithColor(ctx, outline);
       CGContextDrawPath(ctx, mode);
       CGContextRestoreGState(ctx);
       CGColorRelease(outline);
-      if (path) {
-         paintRegion(ctx, path, pigment);
-         CGPathRelease(path);
-      }
       return;
    }
    CGContextDrawPath(ctx, mode);
@@ -1407,26 +1699,26 @@ static NSFont *hookFontWeight(id cls, SEL sel, CGFloat size, NSFontWeight weight
    return isMappedCaller(__builtin_return_address(0)) ? roundedFont(font) : font;
 }
 
-/**
- * Makes a clear layer that covers a parent layer, follows its size and never animates.
- *
- * @param parent CALayer * - the layer to cover
- * @return CALayer * - the new layer
- */
-static CALayer *addPaperLayer(CALayer *parent) {
-   CALayer *layer = [CALayer layer];
+// A sheet of paper over a window. It never takes a click, and it is not in the accessibility tree.
+@interface FikaPaperView : NSView
+@end
 
-   layer.actions = @{ @"bounds": [NSNull null], @"position": [NSNull null], @"contents": [NSNull null] };
-   layer.frame = parent.bounds;
-   layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
-   layer.zPosition = PAPER_LAYER_DEPTH;
-   [parent addSublayer:layer];
-   return layer;
+@implementation FikaPaperView
+- (NSView *)hitTest:(NSPoint)point {
+   return nil;
 }
+- (BOOL)isAccessibilityElement {
+   return NO;
+}
+- (BOOL)isOpaque {
+   return NO;
+}
+@end
 
 /**
- * Lays paper grain and soft corner washes over a large window. These are layers and not views,
- * so they take no clicks. The display hardware mixes them, so a moving playhead costs no redraw.
+ * Lays paper grain and soft corner washes over a large window, and keeps them on top. AppKit
+ * removes foreign layers from its own views, so this is a view with its own layers. The display
+ * hardware mixes them, so a moving playhead costs no redraw.
  *
  * @param window NSWindow * - the window
  */
@@ -1434,10 +1726,17 @@ static void paintWindow(NSWindow *window) {
    static CGImageRef bloom;
    static NSColor *grain;
    static dispatch_once_t once;
-   NSView *root = window.contentView.superview ?: window.contentView;
+   NSView *root = window.contentView.superview;
+   NSView *paper = objc_getAssociatedObject(window, &paperKey);
    NSSize size = window.frame.size;
 
-   if (!root.layer || objc_getAssociatedObject(window, &paperKey) || size.width < PAPER_WINDOW_WIDTH || size.height < PAPER_WINDOW_HEIGHT) {
+   if (paper && paper.superview == root) {
+      if (root.subviews.lastObject != paper) {
+         [root addSubview:paper positioned:NSWindowAbove relativeTo:nil];
+      }
+      return;
+   }
+   if (!root || size.width < PAPER_WINDOW_WIDTH || size.height < PAPER_WINDOW_HEIGHT || !(window.styleMask & NSWindowStyleMaskTitled)) {
       return;
    }
    if ([window isKindOfClass:[NSPanel class]] || [NSStringFromClass(window.class) containsString:@"Plug"]) {
@@ -1448,13 +1747,53 @@ static void paintWindow(NSWindow *window) {
 
       bloom = createPaintImage(createBloom(paintStrength), BLOOM_WIDTH, BLOOM_HEIGHT);
       if (tile) {
-         grain = [NSColor colorWithPatternImage:[[NSImage alloc] initWithCGImage:tile size:NSMakeSize(TILE_POINTS, TILE_POINTS)]];
+         grain = [NSColor colorWithPatternImage:[[NSImage alloc] initWithCGImage:tile size:NSMakeSize(GRAIN_POINTS, GRAIN_POINTS)]];
          CGImageRelease(tile);
       }
    });
-   addPaperLayer(root.layer).contents = (__bridge id)bloom;
-   addPaperLayer(root.layer).backgroundColor = grain.CGColor;
-   objc_setAssociatedObject(window, &paperKey, @YES, OBJC_ASSOCIATION_RETAIN);
+   paper = [[FikaPaperView alloc] initWithFrame:root.bounds];
+   paper.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+   paper.layer = [CALayer layer];
+   paper.wantsLayer = YES;
+   for (int i = 0; i < 2; i++) {
+      CALayer *layer = [CALayer layer];
+
+      layer.actions = @{ @"bounds": [NSNull null], @"position": [NSNull null], @"contents": [NSNull null] };
+      layer.frame = paper.layer.bounds;
+      layer.autoresizingMask = kCALayerWidthSizable | kCALayerHeightSizable;
+      if (i == 0) {
+         layer.contents = (__bridge id)bloom;
+      } else {
+         layer.backgroundColor = grain.CGColor;
+      }
+      [paper.layer addSublayer:layer];
+   }
+   [root addSubview:paper positioned:NSWindowAbove relativeTo:nil];
+   objc_setAssociatedObject(window, &paperKey, paper, OBJC_ASSOCIATION_RETAIN);
+   trace("paper on %s %.0fx%.0f", NSStringFromClass(window.class).UTF8String, size.width, size.height);
+}
+
+// Saves the notes of trace beside the color list cache.
+static void writeTrace(void) {
+   NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:COLOR_CACHE_DIR];
+
+   [traceText writeToFile:[dir stringByAppendingPathComponent:@"fika-trace.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static void watchWindows(void) {
+   NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+
+   // Logic can show a window without the order method that the theme hooks.
+   for (NSNotificationName name in @[ NSWindowDidBecomeMainNotification, NSWindowDidBecomeKeyNotification, NSWindowDidResizeNotification ]) {
+      [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+         paintWindow(note.object);
+      }];
+   }
+   for (NSNotificationName name in @[ NSApplicationDidResignActiveNotification, NSApplicationWillTerminateNotification ]) {
+      [center addObserverForName:name object:nil queue:nil usingBlock:^(NSNotification *note) {
+         writeTrace();
+      }];
+   }
 }
 
 // The macOS 26 title bar is glass, which is white in Aqua and near black in DarkAqua. A
@@ -1858,6 +2197,7 @@ __attribute__((constructor)) static void start(void) {
       origFont = swapClassMethod([NSFont class], @selector(systemFontOfSize:), (IMP)hookFont);
       origBoldFont = swapClassMethod([NSFont class], @selector(boldSystemFontOfSize:), (IMP)hookBoldFont);
       origFontWeight = swapClassMethod([NSFont class], @selector(systemFontOfSize:weight:), (IMP)hookFontWeight);
+      watchWindows();
    }
    if (surfaceMax < 1 || isTinted) {
       origOrderWindow = swapInstanceMethod([NSWindow class], @selector(orderWindow:relativeTo:), (IMP)hookOrderWindow);

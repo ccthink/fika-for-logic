@@ -11,7 +11,7 @@
 #define FIKA_CONTRAST 8.0
 #define FIKA_PAINT 0.8
 #define FIKA_TINT "1.0,0.975,0.925"
-#define WASH_SIZE 512
+#define WASH_SIZE 1024
 #define GRAIN_SIZE 512
 #define BLOOM_WIDTH 480
 #define BLOOM_HEIGHT 300
@@ -90,12 +90,13 @@ static uint8_t *createWash(double strength) {
          double u = (double)x / WASH_SIZE, v = (double)y / WASH_SIZE;
          // The first noise bends the second, which gives the feathered edges of wet paint.
          double bendX = cloudNoise(u, v, 6, 11) - 0.5, bendY = cloudNoise(u, v, 6, 29) - 0.5;
-         double pigment = cloudNoise(u + bendX * 0.16, v + bendY * 0.16, 5, 47);
-         double rim = exp(-pow((pigment - 0.56) / 0.012, 2));
-         double grain = tileNoise(u * 256, v * 256, 256, 71) - 0.5;
-         double level = (pigment - 0.5) * 2.6 + grain * 0.22;
-         double lift = smoothRange(0, 0.8, -level + 0.25) * 0.36 * strength;
-         double pool = (smoothRange(0, 0.9, level) * 0.2 + rim * 0.13) * strength;
+         double pigment = cloudNoise(u + bendX * 0.12, v + bendY * 0.12, 5, 47);
+         double rim = exp(-pow((pigment - 0.6) / 0.009, 2));
+         double grain = tileNoise(u * 512, v * 512, 512, 71) - 0.5;
+         double level = (pigment - 0.5) * 2 + grain * 0.1;
+         // Wide ranges, because narrow ones give flat patches with hard borders, like camouflage.
+         double lift = smoothRange(-0.1, 1, -level) * 0.62 * strength;
+         double pool = (smoothRange(-0.1, 1, level) * 0.2 + rim * 0.05) * strength;
 
          putPixel(out + (y * WASH_SIZE + x) * 4, lift > pool ? PAPER : INK, fabs(lift - pool));
       }
@@ -120,9 +121,9 @@ static uint8_t *createGrain(double strength) {
          double u = (double)x / GRAIN_SIZE, v = (double)y / GRAIN_SIZE, step = 0.75 / GRAIN_SIZE;
          double slope = cloudNoise(u + step, v + step, 128, 5) - cloudNoise(u - step, v - step, 128, 5);
          double mottle = cloudNoise(u, v, 7, 17) - 0.5;
-         double level = slope * 0.085 + mottle * 0.035;
+         double level = slope * 0.16 + mottle * 0.06;
 
-         putPixel(out + (y * GRAIN_SIZE + x) * 4, level > 0 ? shade : white, fmin(0.08, fabs(level)) * strength);
+         putPixel(out + (y * GRAIN_SIZE + x) * 4, level > 0 ? shade : white, fmin(0.13, fabs(level)) * strength);
       }
    }
    return out;
@@ -162,7 +163,7 @@ static uint8_t *createBloom(double strength) {
          for (int c = 0; c < 3; c++) {
             rgb[c] = sum > 0 ? rgb[c] / sum : 1;
          }
-         putPixel(out + (y * BLOOM_WIDTH + x) * 4, rgb, (1 - clear) * 0.2 * strength);
+         putPixel(out + (y * BLOOM_WIDTH + x) * 4, rgb, (1 - clear) * 0.26 * strength);
       }
    }
    return out;
@@ -178,4 +179,124 @@ static uint8_t *createBloom(double strength) {
  */
 static inline double inkOnPaper(double white, double paper, int channel) {
    return white * paper + (1 - white) * INK[channel];
+}
+
+// The most points that tornOutline writes. Each point is an x and a y.
+#define TORN_POINTS_MAX 4096
+#define TORN_STEP 2.5
+#define STREAK_GAP 2.4
+
+// The distance from 0 to 1 that paper teeth eat into an edge. It depends on the position in the
+// document only, so an edge does not shimmer when Logic redraws a part of it.
+static inline double tearDepth(double along, uint32_t seed) {
+   return 0.68 * tileNoise(along / 38, 0.5, 4096, seed) + 0.24 * tileNoise(along / 11, 0.5, 4096, seed + 1) + 0.08 * tileNoise(along / 3.5, 0.5, 4096, seed + 2);
+}
+
+static inline double cornerInset(double far, double radius) {
+   return far >= radius ? 0 : radius - sqrt(fmax(0, radius * radius - (radius - far) * (radius - far)));
+}
+
+/**
+ * Makes the outline of a dab of paint inside a rectangle. No point leaves the rectangle, because
+ * Logic does not repaint the area outside it.
+ *
+ * @param x0 double - the left edge
+ * @param y0 double - one horizontal edge
+ * @param x1 double - the right edge
+ * @param y1 double - the other horizontal edge, larger than y0
+ * @param seeX0 double - the left limit of the visible area, which gets the detail
+ * @param seeX1 double - the right limit of the visible area
+ * @param rough double - the largest depth of the uneven edge
+ * @param round double - the largest corner radius
+ * @param points double * - room for TORN_POINTS_MAX pairs
+ * @return int - the number of pairs
+ */
+static int tornOutline(double x0, double y0, double x1, double y1, double seeX0, double seeX1, double rough, double round, double *points) {
+   double w = x1 - x0, h = y1 - y0, radius = fmin(round, fmin(w, h) * 0.5);
+   double left = x0 + radius, right = x1 - radius, from = fmin(right, fmax(left, seeX0 - 20)), to = fmax(from, fmin(right, seeX1 + 20));
+   double step = fmax(TORN_STEP, (to - from) / 1500), middle = (y0 + y1) / 2;
+   uint32_t seed = (uint32_t)(int)floor(y0) * 7u + 3u;
+   int count = 0, steps = (int)ceil((to - from) / step), arc = 14, sides = (int)fmin(120, fmax(2, (h - 2 * radius) / 3));
+
+   // Each point of a rounded box moves inward, by a depth that depends on where it is.
+#define ADD_POINT(px, py, nx, ny, depth) do { double d = (depth); points[count * 2] = fmin(x1, fmax(x0, (px) - (nx) * d)); points[count * 2 + 1] = fmin(y1, fmax(y0, (py) - (ny) * d)); count++; } while (0)
+#define ADD_CORNER(cx, cy, start) for (int i = 0; i <= arc; i++) { \
+      double angle = (start) + M_PI / 2 * i / arc, nx = cos(angle), ny = sin(angle), px = (cx) + radius * nx, py = (cy) + radius * ny; \
+      ADD_POINT(px, py, nx, ny, rough * tearDepth(px + (py - middle) * 1.7, seed + (py > middle ? 17 : 0))); \
+   }
+   for (int i = 0; i <= steps; i++) {
+      double x = fmin(to, from + i * step);
+
+      ADD_POINT(x, y0, 0, -1, rough * tearDepth(x + (y0 - middle) * 1.7, seed));
+   }
+   ADD_CORNER(right, y0 + radius, -M_PI / 2);
+   for (int i = 1; i < sides; i++) {
+      double y = y0 + radius + (h - 2 * radius) * i / sides;
+
+      ADD_POINT(x1, y, 1, 0, rough * tearDepth(x1 + (y - middle) * 1.7, seed + (y > middle ? 17 : 0)));
+   }
+   ADD_CORNER(right, y1 - radius, 0);
+   for (int i = steps; i >= 0; i--) {
+      double x = fmin(to, from + i * step);
+
+      ADD_POINT(x, y1, 0, 1, rough * tearDepth(x + (y1 - middle) * 1.7, seed + 17));
+   }
+   ADD_CORNER(left, y1 - radius, M_PI / 2);
+   for (int i = sides - 1; i > 0; i--) {
+      double y = y0 + radius + (h - 2 * radius) * i / sides;
+
+      ADD_POINT(x0, y, -1, 0, rough * tearDepth(x0 + (y - middle) * 1.7, seed + (y > middle ? 17 : 0)));
+   }
+   ADD_CORNER(left, y0 + radius, M_PI);
+#undef ADD_CORNER
+#undef ADD_POINT
+   return count;
+}
+
+// A dry streak that a lifting brush leaves at the right end of a dab.
+typedef struct { double y, length, width, alpha; } Streak;
+
+/**
+ * Describes one dry streak.
+ *
+ * @param index int - the number of the streak, from the top
+ * @param y0 double - the top of the dab
+ * @param x1 double - the right end of the dab
+ * @param reach double - the longest streak
+ * @return Streak - the streak
+ */
+static inline Streak dryStreak(int index, double y0, double x1, double reach) {
+   uint32_t seed = (uint32_t)(int)floor(y0) * 13u + (uint32_t)(int)floor(x1);
+   double a = (hashCell(index, 1, seed) & 0xffff) / 65535.0, b = (hashCell(index, 2, seed) & 0xffff) / 65535.0, c = (hashCell(index, 3, seed) & 0xffff) / 65535.0;
+
+   return (Streak){ y0 + (index + 0.2 + 0.6 * a) * STREAK_GAP, reach * (0.15 + 0.85 * b * b), 0.5 + 1.5 * c, 0.35 + 0.6 * a };
+}
+
+/**
+ * Paints a round drop of wet paint, the handle of a slider.
+ *
+ * @param width int - the width in pixels
+ * @param height int - the height in pixels
+ * @param rgb const double * - the pigment
+ * @return uint8_t * - the pixels, which the caller must free
+ */
+static uint8_t *createDrop(int width, int height, const double *rgb) {
+   uint8_t *out = malloc((size_t)width * (size_t)height * 4);
+   double size = fmin(width, height), soft = 1.4 / size;
+
+   for (int y = 0; out && y < height; y++) {
+      for (int x = 0; x < width; x++) {
+         double u = (x + 0.5 - width / 2.0) / size, v = (y + 0.5 - height / 2.0) / size, angle = atan2(v, u);
+         double edge = 0.4 + 0.018 * sin(3 * angle + 0.6) + 0.012 * sin(5 * angle + 2);
+         double far = hypot(u, v), body = 1 - smoothRange(edge - soft, edge + soft, far);
+         double rim = exp(-pow((far - edge + 0.05) / 0.05, 2)), light = exp(-(pow(u + 0.12, 2) + pow(v + 0.13, 2)) / 0.014);
+         double shade = 1 - 0.32 * rim + 0.16 * light, mixed[3];
+
+         for (int c = 0; c < 3; c++) {
+            mixed[c] = fmin(1, rgb[c] * shade);
+         }
+         putPixel(out + (y * width + x) * 4, mixed, body * 0.96);
+      }
+   }
+   return out;
 }
