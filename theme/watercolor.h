@@ -163,8 +163,7 @@ static uint8_t *createBloom(double strength) {
          for (int c = 0; c < 3; c++) {
             rgb[c] = sum > 0 ? rgb[c] / sum : 1;
          }
-         // The toolbar above has plain paper, so the color starts below it.
-         putPixel(out + (y * BLOOM_WIDTH + x) * 4, rgb, (1 - clear) * 0.24 * strength * smoothRange(0, 0.14, v));
+         putPixel(out + (y * BLOOM_WIDTH + x) * 4, rgb, (1 - clear) * 0.24 * strength);
       }
    }
    return out;

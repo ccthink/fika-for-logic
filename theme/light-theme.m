@@ -132,9 +132,8 @@ static CGFloat tint[3] = { 1, 1, 1 };
 static BOOL isTinted = NO;
 // The strength of the paint and paper of the Fika look. 0 gives the plain light theme.
 static double paintStrength = 0;
-// The paper of the toolbar, and the paper behind the tracks. The torn rim of a region gets it if Logic filled the region first.
+// The paper behind the tracks. The torn rim of a region gets it if Logic filled the region first.
 static const CGFloat TRACK_PAPER[4] = { 0.951, 0.935, 0.894, 1 };
-static const CGFloat BAR_PAPER[3] = { 0.929, 0.910, 0.867 };
 static const double SLIDER_PIGMENT[3] = { 0.86, 0.60, 0.46 };
 static const double SLIDER_LINE[3] = { 0.76, 0.70, 0.60 };
 static NSAppearance *trueAqua;
@@ -806,6 +805,8 @@ static CGRect regionBox;
 static double regionPigment[3] = { 0.5, 0.5, 0.5 };
 // Set when notes or names have turned dark. Until then the paint is thicker, so that white shows.
 static BOOL isContentDark = NO;
+// Parts of the look that fika-switches.txt beside the library can turn off, see readSwitches.
+static BOOL usePaper = YES, useNibHand = YES, useInk = YES, useLines = YES;
 static BOOL isSelectionStrip(CGRect rect);
 static void drawPencilBox(CGContextRef ctx, CGRect box);
 
@@ -1635,7 +1636,7 @@ static void interposeDrawPath(CGContextRef ctx, CGPathDrawingMode mode) {
          paintDab(ctx, box, pigment, 1.3, 3, box.size.height, 0, NULL);
          return;
       }
-      if (isLine && !isRegionPass(ctx)) {
+      if (isLine && useLines && !isRegionPass(ctx)) {
          CGContextSaveGState(ctx);
          CGContextSetAlpha(ctx, HAIRLINE_ALPHA);
          CGContextDrawPath(ctx, mode);
@@ -1714,7 +1715,7 @@ static void interposeFillColor(CGContextRef ctx, CGColorRef color) {
       CGColorRelease(white);
       return;
    }
-   if (paintStrength > 0 && color && isRegionPass(ctx) && isLightColor(color)) {
+   if (paintStrength > 0 && useInk && color && isRegionPass(ctx) && isLightColor(color)) {
       if (isInRegionCode()) {
          CGColorRef ink = createRegionInk(CGColorGetAlpha(color));
 
@@ -1729,7 +1730,7 @@ static void interposeFillColor(CGContextRef ctx, CGColorRef color) {
 
 // Logic sets the colors of notes with this call or with the one above.
 static void interposeFillRGB(CGContextRef ctx, CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
-   if (paintStrength > 0 && isRegionPass(ctx) && 0.3 * r + 0.59 * g + 0.11 * b > LIGHT_MIN && isInRegionCode()) {
+   if (paintStrength > 0 && useInk && isRegionPass(ctx) && 0.3 * r + 0.59 * g + 0.11 * b > LIGHT_MIN && isInRegionCode()) {
       CGColorRef ink = createRegionInk(a);
 
       isContentDark = YES;
@@ -1776,7 +1777,7 @@ static void interposeFillRect(CGContextRef ctx, CGRect rect) {
       drawPencilBox(ctx, regionBox);
       return;
    }
-   if (thin <= HAIRLINE_MAX && length >= HAIRLINE_LENGTH && !(isRegionPass(ctx) && isInRegionCode())) {
+   if (thin <= HAIRLINE_MAX && useLines && length >= HAIRLINE_LENGTH && !(isRegionPass(ctx) && isInRegionCode())) {
       CGContextSaveGState(ctx);
       CGContextSetAlpha(ctx, HAIRLINE_ALPHA);
       CGContextFillRect(ctx, rect);
@@ -1792,7 +1793,7 @@ static void interposeFillRects(CGContextRef ctx, const CGRect *rects, size_t cou
 
    if (paintStrength > 0 && isLogicCaller(__builtin_return_address(0))) {
       traceDraw("many-rects", first.size, NULL);
-      if (thin <= HAIRLINE_MAX && length >= HAIRLINE_LENGTH && !isRegionPass(ctx)) {
+      if (thin <= HAIRLINE_MAX && useLines && length >= HAIRLINE_LENGTH && !isRegionPass(ctx)) {
          CGContextSaveGState(ctx);
          CGContextSetAlpha(ctx, HAIRLINE_ALPHA);
          CGContextFillRects(ctx, rects, count);
@@ -2078,7 +2079,7 @@ static id hookNibDecode(NSCoder *decoder, SEL sel, NSString *key) {
    id decoded = ((id (*)(id, SEL, NSString *))origNibDecode)(decoder, sel, key);
    BOOL isCellColor = [key isEqualToString:@"NSTextColor"] || [key isEqualToString:@"NSBackgroundColor"];
 
-   if (paintStrength > 0 && [decoded isKindOfClass:[NSFont class]]) {
+   if (paintStrength > 0 && useNibHand && [decoded isKindOfClass:[NSFont class]]) {
       return handFont(decoded);
    }
    if (!isCellColor || ![decoded isKindOfClass:[NSColor class]]) {
@@ -2214,41 +2215,26 @@ static NSFont *hookFontWeight(id cls, SEL sel, CGFloat size, NSFontWeight weight
 }
 @end
 
-// Plain paper for the toolbar. The title bar is transparent, so the window background shows there.
-static NSColor *createBarPaper(CGImageRef grain) {
-   CGContextRef ctx = CGBitmapContextCreate(NULL, GRAIN_SIZE, GRAIN_SIZE, 8, 0, srgbSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
-   CGImageRef image;
-   NSColor *color;
-
-   CGContextSetRGBFillColor(ctx, BAR_PAPER[0], BAR_PAPER[1], BAR_PAPER[2], 1);
-   CGContextFillRect(ctx, CGRectMake(0, 0, GRAIN_SIZE, GRAIN_SIZE));
-   CGContextDrawImage(ctx, CGRectMake(0, 0, GRAIN_SIZE, GRAIN_SIZE), grain);
-   image = CGBitmapContextCreateImage(ctx);
-   color = [NSColor colorWithPatternImage:[[NSImage alloc] initWithCGImage:image size:NSMakeSize(GRAIN_POINTS, GRAIN_POINTS)]];
-   CGImageRelease(image);
-   CGContextRelease(ctx);
-   return color;
-}
-
 /**
- * Lays paper grain and soft corner washes over the content of a large window, and keeps them on
- * top. The frame view of a window lays out its title around its subviews, so it stays alone. AppKit
+ * Lays paper grain and soft corner washes over a large window. The paper goes in the frame view,
+ * above the content and below the title bar. Inside the content view it stops the main window of
+ * Logic from opening, and above the title bar it moves the title. AppKit
  * removes foreign layers from its own views, so this is a view with its own layers. The display
  * hardware mixes them, so a moving playhead costs no redraw.
  *
  * @param window NSWindow * - the window
  */
-static void paintWindow(NSWindow *window) {
+static void layPaper(NSWindow *window) {
    static CGImageRef bloom;
-   static NSColor *grain, *bar;
+   static NSColor *grain;
    static dispatch_once_t once;
-   NSView *root = window.contentView;
+   NSView *content = window.contentView, *root = content.superview;
    NSView *paper = objc_getAssociatedObject(window, &paperKey);
    NSSize size = window.frame.size;
 
    if (paper && paper.superview == root) {
-      if (root.subviews.lastObject != paper) {
-         [root addSubview:paper positioned:NSWindowAbove relativeTo:nil];
+      if ([root.subviews indexOfObject:paper] < [root.subviews indexOfObject:content]) {
+         [root addSubview:paper positioned:NSWindowAbove relativeTo:content];
       }
       return;
    }
@@ -2264,11 +2250,9 @@ static void paintWindow(NSWindow *window) {
       bloom = createPaintImage(createBloom(paintStrength), BLOOM_WIDTH, BLOOM_HEIGHT);
       if (tile) {
          grain = [NSColor colorWithPatternImage:[[NSImage alloc] initWithCGImage:tile size:NSMakeSize(GRAIN_POINTS, GRAIN_POINTS)]];
-         bar = createBarPaper(tile);
          CGImageRelease(tile);
       }
    });
-   window.backgroundColor = bar;
    paper = [[FikaPaperView alloc] initWithFrame:root.bounds];
    paper.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
    paper.layer = [CALayer layer];
@@ -2286,9 +2270,35 @@ static void paintWindow(NSWindow *window) {
       }
       [paper.layer addSublayer:layer];
    }
-   [root addSubview:paper positioned:NSWindowAbove relativeTo:nil];
+   // Adding a view can send a window notification, which comes back here.
    objc_setAssociatedObject(window, &paperKey, paper, OBJC_ASSOCIATION_RETAIN);
+   [root addSubview:paper positioned:NSWindowAbove relativeTo:content];
    trace("paper on %s %.0fx%.0f", NSStringFromClass(window.class).UTF8String, size.width, size.height);
+}
+
+/**
+ * Lays the paper on a window after Logic has finished with it. An error here must never reach
+ * Logic, because an exception on the way out would stop the window from opening.
+ *
+ * @param window NSWindow * - the window
+ */
+static void paintWindow(NSWindow *window) {
+   __weak NSWindow *later = window;
+
+   if (!usePaper) {
+      return;
+   }
+   dispatch_async(dispatch_get_main_queue(), ^{
+      NSWindow *target = later;
+
+      @try {
+         if (target.isVisible) {
+            layPaper(target);
+         }
+      } @catch (NSException *error) {
+         trace("paper failed: %s", error.reason.UTF8String);
+      }
+   });
 }
 
 // Lists the classes, frames and fonts of the views, but none of their text.
@@ -2307,29 +2317,82 @@ static void listViews(NSView *view, int depth, NSMutableString *out, int *lines)
 }
 
 // Saves the notes of trace beside the color list cache.
+static void saveTraceText(void) {
+   NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:COLOR_CACHE_DIR];
+
+   [traceText writeToFile:[dir stringByAppendingPathComponent:@"fika-trace.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
 static void writeTrace(void) {
    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:COLOR_CACHE_DIR];
    NSMutableString *views = [NSMutableString string];
    int lines = 0;
 
-   if (NSApp.mainWindow) {
-      listViews(NSApp.mainWindow.contentView.superview, 0, views, &lines);
+   for (NSWindow *window in NSApp.windows) {
+      [views appendFormat:@"WINDOW %@ visible=%d main=%d %.0fx%.0f\n", window.class, window.isVisible, window.isMainWindow, window.frame.size.width, window.frame.size.height];
+      if (window.isMainWindow) {
+         listViews(window.contentView.superview, 0, views, &lines);
+      }
+   }
+   if (views.length > 0) {
       [views writeToFile:[dir stringByAppendingPathComponent:@"fika-views.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
    }
-   [traceText writeToFile:[dir stringByAppendingPathComponent:@"fika-trace.txt"] atomically:YES encoding:NSUTF8StringEncoding error:nil];
+   saveTraceText();
+}
+
+static NSString *besideLibrary(NSString *file) {
+   Dl_info info;
+
+   return dladdr((const void *)besideLibrary, &info) ? [[@(info.dli_fname) stringByDeletingLastPathComponent] stringByAppendingPathComponent:file] : nil;
+}
+
+// Reads the names of the parts to leave out: hand, labels, paper, ink or lines.
+static void readSwitches(void) {
+   NSString *text = [NSString stringWithContentsOfFile:besideLibrary(@"fika-switches.txt") encoding:NSUTF8StringEncoding error:nil];
+
+   usePaper = ![text containsString:@"no paper"];
+   useNibHand = ![text containsString:@"no labels"];
+   useInk = ![text containsString:@"no ink"];
+   useLines = ![text containsString:@"no lines"];
+   trace("switches paper %d labels %d ink %d lines %d", usePaper, useNibHand, useInk, useLines);
+   if ([text containsString:@"no hand"]) {
+      hasHandFont = NO;
+   }
+}
+
+/**
+ * Notes each exception with the functions that led to it, and saves the notes at once. Logic
+ * catches most exceptions itself, so without this a failed window leaves no sign.
+ */
+static id noteException(id error) {
+   static int count = 0;
+   NSException *exception = [error isKindOfClass:[NSException class]] ? error : nil;
+
+   if (exception && count < 25) {
+      void *frames[24];
+      int depth = backtrace(frames, 24);
+
+      count += 1;
+      trace("EXCEPTION %.100s: %.300s", exception.name.UTF8String, exception.reason.UTF8String);
+      for (int i = 1; i < depth; i++) {
+         Dl_info info;
+         const char *name = symbolAt((uintptr_t)frames[i] & ADDRESS_MASK);
+
+         if (name || dladdr(frames[i], &info)) {
+            trace("   at %.120s", name ?: info.dli_sname ?: info.dli_fname);
+         }
+      }
+      saveTraceText();
+   }
+   return error;
 }
 
 /**
  * Loads the handwriting font from the folder of this library, for this process only.
  */
 static void loadHandFont(void) {
-   Dl_info info;
-   NSString *path;
+   NSString *path = besideLibrary(HAND_FONT_FILE);
 
-   if (!dladdr((const void *)loadHandFont, &info)) {
-      return;
-   }
-   path = [[@(info.dli_fname) stringByDeletingLastPathComponent] stringByAppendingPathComponent:HAND_FONT_FILE];
    CTFontManagerRegisterFontsForURL((__bridge CFURLRef)[NSURL fileURLWithPath:path], kCTFontManagerScopeProcess, NULL);
    hasHandFont = [NSFont fontWithName:HAND_FONT size:12] != nil;
    trace("hand font %d", hasHandFont);
@@ -2756,6 +2819,8 @@ __attribute__((constructor)) static void start(void) {
       }
       trace("symbols %zu", symbolCount);
       loadHandFont();
+      readSwitches();
+      objc_setExceptionPreprocessor(noteException);
       origFont = swapClassMethod([NSFont class], @selector(systemFontOfSize:), (IMP)hookFont);
       origBoldFont = swapClassMethod([NSFont class], @selector(boldSystemFontOfSize:), (IMP)hookBoldFont);
       origFontWeight = swapClassMethod([NSFont class], @selector(systemFontOfSize:weight:), (IMP)hookFontWeight);
