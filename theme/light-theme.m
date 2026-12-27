@@ -873,6 +873,8 @@ static BOOL isContentDark = YES;
 static BOOL usePaper = YES, useNibHand = YES, useInk = YES, useLines = YES;
 // Whether the strokes of regions follow the loudness of the sound in them.
 static BOOL useSwell = YES;
+// Whether the regions in the Tracks area show their names.
+static BOOL useNames = NO;
 static BOOL isSelectionStrip(CGRect rect);
 static BOOL isPanArc(CGSize size);
 static void drawPencilBox(CGContextRef ctx, CGRect box);
@@ -2523,6 +2525,20 @@ static BOOL isLineLight(CTLineRef line, CGContextRef ctx) {
 }
 
 /**
+ * Whether a line of text is the name of a region in the Tracks area. The names on regions come
+ * from the region code, and the faint ones of regions inside a stack straight from the track rows.
+ * The editors have views of their own, so they keep the names. Automation values stay too.
+ *
+ * @return BOOL - YES if it is a name
+ */
+static BOOL isRegionName(void) {
+   if (!NSThread.isMainThread || ![NSStringFromClass(NSView.focusView.class) hasPrefix:@"ArrangeContents"]) {
+      return NO;
+   }
+   return (isInRegionCode() || isCalledBy("WholePatt", 4)) && !isCalledBy("utomation", 8);
+}
+
+/**
  * Draws a line of text, and maps the gray of the marker names in the ruler. Logic gives these
  * names a fixed white, so no color hook sees it. The text becomes a clip, and a fill in the
  * mapped gray paints the glyphs.
@@ -2536,6 +2552,9 @@ static void interposeLineDraw(CTLineRef line, CGContextRef ctx) {
    CGColorRef text = NULL, rgb = NULL;
    const CGFloat *c = NULL;
 
+   if (paintStrength > 0 && !useNames && isLogicCaller(__builtin_return_address(0)) && isRegionName()) {
+      return;
+   }
    if (paintStrength > 0 && useInk && isLogicCaller(__builtin_return_address(0)) && isLineLight(line, ctx)) {
       BOOL isName = isRegionPass(ctx) && isInRegionCode(), isGhost = !isName && isCalledBy("WholePatt", 4);
 
@@ -3005,6 +3024,7 @@ static void readSwitches(void) {
    useInk = ![text containsString:@"no ink"];
    useLines = ![text containsString:@"no lines"];
    useSwell = ![text containsString:@"no swell"];
+   useNames = [text containsString:@"show names"];
    trace("switches paper %d labels %d ink %d lines %d", usePaper, useNibHand, useInk, useLines);
    isContentDark = useInk;
    if ([text containsString:@"no hand"]) {
