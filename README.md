@@ -1,6 +1,6 @@
 # Fika for Logic
 
-A watercolour look for Logic Pro on the Mac. It swaps the dark, computer-ish interface for paper, brush strokes and handwriting.
+Three hand-made looks for Logic Pro on the Mac: watercolour, a flower meadow and Brazilian-style woodcuts. They swap the dark, computer-ish interface for paper, pictures and handwriting.
 
 # ⬇️ [Download Fika for Logic](https://github.com/ccthink/fika-for-logic/raw/main/download/Fika.for.Logic.zip)
 
@@ -14,27 +14,58 @@ A watercolour look for Logic Pro on the Mac. It swaps the dark, computer-ish int
 2. **Quit Logic Pro.** Save your work first.
 3. **Drag Fika for Logic into your Applications folder**, then double-click it.
 4. **Get past the warning.** Your Mac will say it can't check the app, because it isn't registered with Apple. Close the message, open **System Settings > Privacy & Security**, scroll down and click **Open Anyway**. You only do this once.
-5. **Click Start Logic Pro.** Try it on a copy of a project first.
+5. **Pick a look and click Start Logic Pro.** Try it on a copy of a project first.
 
-From then on, open Logic with the Fika icon whenever you want the paper look. Want normal Logic back? Quit, then open Logic Pro from its own icon.
+From then on, open Logic with the Fika icon whenever you want the paper look. To change looks, quit Logic, open Fika and pick another. Want normal Logic back? Quit, then open Logic Pro from its own icon.
 
 It has only been tested on one Mac, running macOS 27.2.1. The **Check for Updates** button looks at the project that this is based on, not at Fika.
 
-![Six brush strokes on paper that swell and thin with the sound in them](docs/fika-strokes.png)
+## The three looks
 
-*A test picture drawn by the brush in this project, with made-up sounds. It isn't a screenshot of Logic Pro.*
+### Fika
+
+Regions are strokes of a calligraphy brush, and track icons are swatches of paint.
+
+![Four tracks painted as red, blue, yellow and green brush strokes on paper](app/previews/preview-fika.png)
+
+### Meadow
+
+Regions are rows of flowers. A ladybird sits on an armed track, and volume sliders are stems.
+
+![Four tracks drawn as rows of poppies, cornflowers, wheat and ferns](app/previews/preview-meadow.png)
+
+### Cordel
+
+Regions are black figures, like the woodcuts on Brazilian cordel booklets.
+
+![Four tracks drawn as black woodcut fires, birds, kites and cacti](app/previews/preview-cordel.png)
+
+*These are the preview pictures from the app, drawn with its own brush and made-up sounds. They aren't screenshots of Logic Pro.*
+
+## Change the pictures
+
+In Meadow and Cordel, the colour of a **region** picks its picture. Click the region, choose **View > Show Colors**, then click a colour. The colour of the track only changes the small icon beside its name.
+
+| Region colour | Meadow | Cordel |
+|---|---|---|
+| Red | Poppy | Fire |
+| Orange | Marigold | Sun |
+| Yellow | Wheat | Kite |
+| Lime or teal | Daisy | Star |
+| Green | Fern | Cactus |
+| Blue | Cornflower | Bird |
+| Purple | Lavender | Fish |
+| Pink | Tulip | Flower |
+| Grey or muted | Dandelion | Moon |
 
 **Shared as is, and not maintained.** This is a finished hobby project. A Logic Pro update may break it, and nobody will be fixing it. You're welcome to copy it and take it further.
 
 ## What it changes
 
-- Regions are strokes of a calligraphy brush, in the colours of your tracks. They swell where the audio is loud or the MIDI notes are played hard.
-- Track icons are swatches of paint.
-- An armed track gets a red seal, and pan knobs are brushed rings with a red dot.
+- Regions follow the sound: strokes swell, and flowers and figures grow, where the audio is loud or the MIDI notes are played hard.
+- Default track icons are painted to match the look. Icons you chose yourself may stay as they are.
 - Labels are handwritten, the background is paper, and grid lines are faint.
 - Region names are hidden in the Tracks area.
-
-The app has three painted looks. **Fika** is the watercolour one described here. **Meadow** turns each region into a row of flowers that grow with the sound, and the colour of the track picks the flower. **Cordel** prints black figures like the woodcuts on Brazilian cordel booklets, such as cacti, suns, birds and kites.
 
 Some parts, such as the Piano Roll and the Mixer, have only had a light recolouring.
 
@@ -62,7 +93,7 @@ You can switch parts off by adding lines to `theme/fika-switches.txt` before you
 - `show names` brings back the region names
 - `no paper`, `no hand`, `no ink` and `no lines` leave out the paper, the handwriting, the dark ink and the faint lines
 
-The brush is in `theme/watercolor.h`, and the code that puts it into Logic Pro is in `theme/light-theme.m`. `AGENTS.md` describes the original project's code.
+The brush is in `theme/watercolor.h`, the flowers are in `theme/meadow.h`, the woodcuts are in `theme/cordel.h`, and the code that puts it into Logic Pro is in `theme/light-theme.m`. `AGENTS.md` describes the original project's code.
 
 ## Credits
 
