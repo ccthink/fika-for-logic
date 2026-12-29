@@ -12,7 +12,7 @@ if pgrep -x 'Logic Pro' > /dev/null; then
    echo 'Quit Logic Pro first. The theme loads only at launch.' >&2
    exit 1
 fi
-if [ ! -f "$dir/light-theme.dylib" ] || [ "$dir/light-theme.m" -nt "$dir/light-theme.dylib" ] || [ "$dir/watercolor.h" -nt "$dir/light-theme.dylib" ] || [ "$dir/meadow.h" -nt "$dir/light-theme.dylib" ]; then
+if [ ! -f "$dir/light-theme.dylib" ] || [ "$dir/light-theme.m" -nt "$dir/light-theme.dylib" ] || [ "$dir/watercolor.h" -nt "$dir/light-theme.dylib" ] || [ "$dir/meadow.h" -nt "$dir/light-theme.dylib" ] || [ "$dir/cordel.h" -nt "$dir/light-theme.dylib" ]; then
    "$dir/build.sh" || exit 1
 fi
 # The variables pass only when set, so that the launcher app settings apply otherwise.

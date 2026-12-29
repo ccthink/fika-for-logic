@@ -253,17 +253,26 @@ typedef void (*PlantPainter)(CGContextRef ctx, int kind, double x, double ground
  * @param kind int - the kind of plant
  * @param row int - a number for the row
  * @param swell const Swell * - the loudness, or NULL for an even row
+ * @param isWood int - 1 for woodcut figures on a black line, 0 for plants in grass
  * @param paint PlantPainter - draws one plant
  */
-static void plantRow(CGContextRef ctx, double x0, double x1, double ground, double high, int up, double seen0, double seen1, int kind, int row, const Swell *swell, PlantPainter paint) {
-   static const double gaps[PLANT_KINDS] = { 10.5, 10.5, 6.6, 10, 7.4, 10.5, 6.6, 11, 12.5 };
+static void plantRow(CGContextRef ctx, double x0, double x1, double ground, double high, int up, double seen0, double seen1, int kind, int row, const Swell *swell, int isWood, PlantPainter paint) {
+   static const double plants[PLANT_KINDS] = { 10.5, 10.5, 6.6, 10, 7.4, 10.5, 6.6, 11, 12.5 }, woods[PLANT_KINDS] = { 20, 27, 21, 24, 29, 33, 32, 15, 24 };
+   const double *gaps = isWood ? woods : plants;
    double scale = fmin(2.2, fmax(0.6, high / MEADOW_ROW)), gap = gaps[kind] * scale, reach = PLANT_REACH * scale;
    double from = fmax(x0, seen0 - reach), to = fmin(x1, seen1 + reach);
 
-   plantStroke(ctx, 0x8DB07C, 0.8);
+   plantStroke(ctx, isWood ? 0x241C1A : 0x8DB07C, isWood ? 2.2 : 0.8);
    CGContextSetLineCap(ctx, kCGLineCapRound);
    CGContextBeginPath(ctx);
-   for (int n = (int)ceil((fmax(x0, seen0 - 8) + 1) / 3.6); n * 3.6 < fmin(x1, seen1 + 8) - 1; n++) {
+   // The ground of a woodcut is a black line with small nicks.
+   for (int n = (int)ceil((fmax(x0, seen0 - 12) + 1) / 8); isWood && n * 8 < fmin(x1, seen1 + 12) - 1; n++) {
+      double y = ground + (hashValue(n, row, 26) - 0.5) * 0.7;
+
+      CGContextMoveToPoint(ctx, n * 8, y);
+      CGContextAddLineToPoint(ctx, fmin(x1 - 1, n * 8 + 4.6 + hashValue(n, row, 27) * 1.2), y);
+   }
+   for (int n = (int)ceil((fmax(x0, seen0 - 8) + 1) / 3.6); !isWood && n * 3.6 < fmin(x1, seen1 + 8) - 1; n++) {
       double blade = (3 + hashValue(n, row, 21) * 4.5) * scale;
 
       CGContextMoveToPoint(ctx, n * 3.6, ground);
@@ -271,11 +280,11 @@ static void plantRow(CGContextRef ctx, double x0, double x1, double ground, doub
    }
    CGContextStrokePath(ctx);
    for (int n = (int)floor(from / gap) - 1; n * gap <= to + gap; n++) {
-      double x = n * gap + (hashValue(n, row, 23) - 0.5) * gap * 0.45, edge = fmin(1, 0.45 + fmin(x - x0, x1 - x) / (30 * scale));
+      double x = n * gap + (hashValue(n, row, 23) - 0.5) * gap * (isWood ? 0.16 : 0.45), edge = fmin(1, 0.45 + fmin(x - x0, x1 - x) / (30 * scale));
       double level = swell ? (swellAt(swell, x) - SWELL_THIN) / (SWELL_FULL - SWELL_THIN) : 0.55 + 0.15 * sin(x / 60);
       double share = PLANT_SMALLEST + (PLANT_TALLEST - PLANT_SMALLEST) * fmin(1, fmax(0, level));
 
-      if (x < x0 + 6 || x > x1 - 6) {
+      if (x < x0 + (isWood ? 9 : 6) || x > x1 - (isWood ? 9 : 6)) {
          continue;
       }
       paint(ctx, kind, x, ground, fmax(8, high * share * edge * (0.86 + 0.14 * hashValue(n, row, 24))), hashCell(n, row, 25) % PLANT_VARIANTS, up);

@@ -12,10 +12,10 @@ int main(int argc, const char **argv) {
       paintStrength = FIKA_PAINT;
       isContentDark = YES;
       srgbSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-      ctx = CGBitmapContextCreate(NULL, 1600, 1040, 8, 0, srgbSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+      ctx = CGBitmapContextCreate(NULL, 1600, 1200, 8, 0, srgbSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
       CGContextScaleCTM(ctx, 2, 2);
       CGContextSetRGBFillColor(ctx, TRACK_PAPER[0], TRACK_PAPER[1], TRACK_PAPER[2], 1);
-      CGContextFillRect(ctx, CGRectMake(0, 0, 800, 520));
+      CGContextFillRect(ctx, CGRectMake(0, 0, 800, 600));
       for (int i = 0; i < 12; i++) {
          CGRect box = CGRectMake(20 + (i % 3) * 260, 20 + (i / 3) * 80, i % 3 == 2 ? 60 : 250, 65);
          CGPathRef path = CGPathCreateWithRoundedRect(box, 4, 4, NULL);
@@ -46,11 +46,13 @@ int main(int argc, const char **argv) {
       image = createPaintImage(createEnso(50, 50, 1, 1, -M_PI / 2), 50, 50);
       CGContextDrawImage(ctx, CGRectMake(740, 90, 25, 25), image);
       paintLook = LOOK_MEADOW;
-      for (int i = 0; i < 4; i++) {
-         double rgb[3] = { fills[i][0], fills[i][1], fills[i][2] }, pigment[3];
+      for (int i = 0; i < 8; i++) {
+         double rgb[3] = { fills[i % 4][0], fills[i % 4][1], fills[i % 4][2] }, pigment[3];
+
+         paintLook = i < 4 ? LOOK_MEADOW : LOOK_CORDEL;
 
          toPigment(rgb, pigment);
-         paintMeadow(ctx, CGRectMake(20 + i * 180, 415 - 63 + 95, 170, 63), rgb, pigment, NULL);
+         paintMeadow(ctx, CGRectMake(20 + i % 4 * 180, i < 4 ? 447 : 520, 170, 63), rgb, pigment, NULL);
       }
       image = CGBitmapContextCreateImage(ctx);
       rep = [[NSBitmapImageRep alloc] initWithCGImage:image];

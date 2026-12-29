@@ -18,6 +18,7 @@
 #import "gray-rule.h"
 #import "watercolor.h"
 #import "meadow.h"
+#import "cordel.h"
 
 #define MAX_RANGES 256
 #define ADDRESS_MASK 0x0000ffffffffffffULL
@@ -175,7 +176,7 @@ static BOOL isTinted = NO;
 // The strength of the paint and paper of the Fika look. 0 gives the plain light theme.
 static double paintStrength = 0;
 // The looks that the launcher offers when there is paint. It stores the number as "look".
-enum { LOOK_WATERCOLOR, LOOK_MEADOW };
+enum { LOOK_WATERCOLOR, LOOK_MEADOW, LOOK_CORDEL };
 static int paintLook = LOOK_WATERCOLOR;
 // The paper behind the tracks. The torn rim of a region gets it if Logic filled the region first.
 static const CGFloat TRACK_PAPER[4] = { 0.951, 0.935, 0.894, 1 };
@@ -1373,7 +1374,11 @@ static void paintPlant(CGContextRef ctx, int kind, double x, double ground, doub
       }
       CGContextScaleCTM(page, PLANT_PIXELS, PLANT_PIXELS);
       CGContextTranslateCTM(page, PLANT_HALF, PLANT_FOOT);
-      growPlant(page, kind, size, variant);
+      if (paintLook == LOOK_CORDEL) {
+         carveFigure(page, kind, size, variant);
+      } else {
+         growPlant(page, kind, size, variant);
+      }
       *plant = CGBitmapContextCreateImage(page);
       CGContextRelease(page);
    }
@@ -1390,7 +1395,7 @@ static int upOf(CGContextRef ctx) {
 }
 
 /**
- * Paints a region as a row of plants on a soft wash of its color.
+ * Paints a region as a row of plants, or of woodcut figures, on a soft wash of its color.
  *
  * @param ctx CGContextRef - the drawing context
  * @param box CGRect - the box of the region, which the paint never leaves
@@ -1402,7 +1407,9 @@ static void paintMeadow(CGContextRef ctx, CGRect box, const double *rgb, const d
    CGRect seen = CGContextGetClipBoundingBox(ctx);
    int up = upOf(ctx);
    double ground = up > 0 ? CGRectGetMinY(box) + 1.5 : CGRectGetMaxY(box) - 1.5;
-   CGFloat stops[8] = { pigment[0], pigment[1], pigment[2], 0.34 * paintStrength, pigment[0], pigment[1], pigment[2], 0.05 * paintStrength };
+   BOOL isWood = paintLook == LOOK_CORDEL;
+   // Woodcuts are black, so a stronger wash carries the color of the track.
+   CGFloat stops[8] = { pigment[0], pigment[1], pigment[2], (isWood ? 0.55 : 0.34) * paintStrength, pigment[0], pigment[1], pigment[2], (isWood ? 0.36 : 0.05) * paintStrength };
    CGGradientRef wash = CGGradientCreateWithColorComponents(srgbSpace, stops, NULL, 2);
 
    CGContextSaveGState(ctx);
@@ -1413,7 +1420,7 @@ static void paintMeadow(CGContextRef ctx, CGRect box, const double *rgb, const d
    CGContextDrawLinearGradient(ctx, wash, CGPointMake(0, ground), CGPointMake(0, ground + up * box.size.height), 0);
    CGGradientRelease(wash);
    if (!CGRectIsEmpty(CGRectIntersection(box, seen))) {
-      plantRow(ctx, CGRectGetMinX(box), CGRectGetMaxX(box), ground, box.size.height, up, CGRectGetMinX(seen), CGRectGetMaxX(seen), plantFor(rgb), (int)lround(CGRectGetMinY(box)), swell, paintPlant);
+      plantRow(ctx, CGRectGetMinX(box), CGRectGetMaxX(box), ground, box.size.height, up, CGRectGetMinX(seen), CGRectGetMaxX(seen), plantFor(rgb), (int)lround(CGRectGetMinY(box)), swell, isWood, paintPlant);
    }
    CGContextRestoreGState(ctx);
    CGPathRelease(lastShape);
@@ -1454,7 +1461,7 @@ static BOOL drawAsDab(CGContextRef ctx, CGPathDrawingMode mode, const CGFloat *f
       double rgb[3] = { fill[0], fill[1], fill[2] };
 
       toPigment(rgb, regionPigment);
-      if (paintLook == LOOK_MEADOW) {
+      if (paintLook != LOOK_WATERCOLOR) {
          if (isStroke) {
             // Logic has filled the region already, so paper goes over that first.
             CGContextSaveGState(ctx);
@@ -2092,7 +2099,7 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
       // A swatch of the brush in the color of the track. It takes the place of the glyph.
       CGFloat high = fmin(28, fmin(rect.size.width, rect.size.height) * 1.1), wide = high * 1.3;
 
-      if (paintLook == LOOK_MEADOW) {
+      if (paintLook != LOOK_WATERCOLOR) {
          int up = upOf(ctx);
 
          high = fmin(38, fmin(rect.size.width, rect.size.height) * 1.3);
@@ -2418,18 +2425,22 @@ static void fillInRegion(CGContextRef ctx, const CGRect *rects, size_t count, CG
    BOOL isLight = useInk && isLightColor(fill);
 
    // The height of the plants already shows how hard the notes are played.
-   if (paintLook == LOOK_MEADOW && !isLight) {
+   if (paintLook != LOOK_WATERCOLOR && !isLight) {
       return;
    }
    CGContextSaveGState(ctx);
-   if (paintLook == LOOK_MEADOW) {
-      CGContextSetAlpha(ctx, isWave ? MEADOW_WAVE : MEADOW_NOTE);
+   if (paintLook != LOOK_WATERCOLOR) {
+      CGContextSetAlpha(ctx, isWave ? MEADOW_WAVE : paintLook == LOOK_CORDEL ? 1 : MEADOW_NOTE);
    }
    if (isLight) {
       CGColorRef ink = createRegionInk(CGColorGetAlpha(fill));
 
       CGContextSetFillColorWithColor(ctx, ink);
       CGColorRelease(ink);
+      if (paintLook == LOOK_CORDEL) {
+         // Dark notes would be lost on the black figures, so they get the red of a second block.
+         CGContextSetRGBFillColor(ctx, 0.74, 0.22, 0.14, 1);
+      }
    } else if (regionShape) {
       CGContextBeginPath(ctx);
       CGContextAddPath(ctx, regionShape);
@@ -3032,7 +3043,7 @@ static void layPaper(NSWindow *window) {
    dispatch_once(&once, ^{
       CGImageRef tile = createPaintImage(createGrain(paintStrength), GRAIN_SIZE, GRAIN_SIZE);
 
-      bloom = createPaintImage(paintLook == LOOK_MEADOW ? createSky(paintStrength) : createBloom(paintStrength), BLOOM_WIDTH, BLOOM_HEIGHT);
+      bloom = createPaintImage(paintLook == LOOK_MEADOW ? createSky(paintStrength) : paintLook == LOOK_CORDEL ? createPulp(paintStrength) : createBloom(paintStrength), BLOOM_WIDTH, BLOOM_HEIGHT);
       if (tile) {
          grain = [NSColor colorWithPatternImage:[[NSImage alloc] initWithCGImage:tile size:NSMakeSize(GRAIN_POINTS, GRAIN_POINTS)]];
          CGImageRelease(tile);
@@ -3561,7 +3572,7 @@ __attribute__((constructor)) static void start(void) {
    accentDarken = ACCENT_DARKEN * pow(surfaceMax, ACCENT_SURFACE_POWER);
    readTint();
    paintStrength = readSetting("LP_PAINT", @"paint", FIKA_PAINT, 0, 1);
-   paintLook = (int)readSetting("LP_LOOK", @"look", LOOK_WATERCOLOR, LOOK_WATERCOLOR, LOOK_MEADOW);
+   paintLook = (int)readSetting("LP_LOOK", @"look", LOOK_WATERCOLOR, LOOK_WATERCOLOR, LOOK_CORDEL);
    // The ink is brown, so each mapped gray needs three components.
    isTinted = isTinted || paintStrength > 0;
    srgbSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
