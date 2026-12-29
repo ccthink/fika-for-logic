@@ -62,7 +62,7 @@ In Meadow and Cordel, the colour of a **region** picks its picture. Click the re
 | Pink | Tulip | Flower |
 | Grey or muted | Dandelion | Moon |
 
-**Shared as is, and not maintained.** This is a finished hobby project. A Logic Pro update may break it, and nobody will be fixing it. You're welcome to copy it and take it further.
+**Shared as is, and not maintained.** This is a finished hobby project. A Logic Pro update may break it, and nobody will be fixing it. You're welcome to copy it and [make your own design](#make-your-own-design).
 
 ## What it changes
 
@@ -80,6 +80,71 @@ Put the app in the Trash. It doesn't change Logic Pro, so there's nothing else t
 ## How it works
 
 The app starts Logic Pro with a small library loaded into it. The library changes how the interface is drawn while Logic Pro runs. It doesn't change the Logic Pro app or your projects. It writes a file of drawing notes (shapes and sizes only) to `~/Library/Caches/io.github.karlingen.i-see-logic-pro` and doesn't send it anywhere.
+
+## Make your own design
+
+Please do! You could paint a coral reef, a night sky or your nan's wallpaper. You don't need to be a programmer, as long as you have an AI coding tool that can open a folder on your Mac and run commands, such as Claude Code or Codex.
+
+1. On this page, click **Code > Download ZIP** and open it. This is the source code, which is different from the app download above.
+2. Keep a copy of the Fika app you have now, because building a new one replaces it in Applications.
+3. Open the folder in your AI tool and paste in one of these prompts. Change the parts in [brackets].
+
+It will probably take a few rounds. Screenshots help a lot, so send one each time and say what looks wrong. Test on a copy of a project.
+
+### Try a new design
+
+```text
+This folder is Fika, a theme that changes how Logic Pro looks. Read README.md
+and AGENTS.md first.
+
+I'd like to add a new look called [Coral Reef]. Each region should become
+[a row of coral and fish], and the region's colour should pick which one.
+They should grow where the sound is louder, as they do in Meadow. The mood
+is [calm, faded, like an old picture book].
+
+Before you change any code, show me a mockup picture of a few tracks and wait
+for my OK. Then add it as a fourth look beside Fika, Meadow and Cordel, and
+leave those three as they are. Use my own ideas or original drawings, not
+someone else's characters or artwork.
+
+I'm not a programmer, so explain things simply. Remind me to save my work and
+quit Logic Pro before you build with: sh fika.sh
+```
+
+### Change something small
+
+```text
+This folder is Fika, a theme that changes how Logic Pro looks. Read README.md
+and AGENTS.md first.
+
+In the [Meadow] look, I'd like [the poppies to be smaller and the background
+to be a warmer cream]. Change only that. Remind me to save my work and quit
+Logic Pro before you build with: sh fika.sh
+```
+
+### Fix it when it stops working
+
+First, open Logic Pro from its own icon. If the problem is still there, Fika isn't the cause. If it only happens with Fika, try this:
+
+```text
+This folder is Fika, a theme that changes how Logic Pro looks. Read README.md
+and AGENTS.md first.
+
+It has stopped working properly. What I see: [Logic opens but looks normal /
+some parts are dark / it crashes]. It started [after a Logic Pro update / a
+macOS update / I'm not sure].
+
+Check which versions of Logic Pro and macOS I have, and compare them with the
+version Fika was tested with (TESTED_LOGIC_BUILD in theme/gray-rule.h). Then
+run "sh fika.sh log" and read check/logic-notes.txt, plus any recent Logic
+Pro crash report. Tell me the likely cause in plain words before you change
+anything.
+
+Only change files in this folder. Don't change the Logic Pro app, my projects
+or my Mac's security settings. If it can't be fixed safely, say so.
+```
+
+If you make something you like, you're welcome to share it. Keep the `LICENSE` file with it, so that Karl Metum's original work is credited.
 
 ## Build it yourself
 

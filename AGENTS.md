@@ -108,3 +108,12 @@ Color data comes from `*Mapping.plist` asset sets and `.car` catalogs inside the
 - The image match limits are tuned. `OVERLAY_ALPHA_MAX` must stay at 25 percent, because a higher value turns the volume thumb dark.
 - Some text does not reach any hook. `sRGBColorWithRed:green:blue:alpha:` bypasses the factory hooks, and SwiftUI `.secondary` text needs a code patch.
 - The library loads only because Logic Pro 13 has no hardened runtime. If Apple turns it on, `DYLD_INSERT_LIBRARIES` stops working.
+
+## Painted looks (Fika fork)
+
+- The looks are `LOOK_WATERCOLOR`, `LOOK_MEADOW` and `LOOK_CORDEL` in `theme/light-theme.m`. The launcher stores the number of the look in the `look` setting.
+- `theme/watercolor.h` has the brush, the paper and the loudness code (`Swell`). `theme/meadow.h` has the flowers, `plantFor` (region color to picture) and `plantRow` (one region). `theme/cordel.h` has the woodcut figures. All three are plain C with CoreGraphics.
+- To add a look: draw the figures in a new header, like `theme/cordel.h`. Add the look to the end of the enum, and raise the upper limit of `readSetting("LP_LOOK", ...)`. Then follow each use of `LOOK_CORDEL` in `theme/light-theme.m`.
+- In `app/ISeeLogicPro.swift`, add the name to `PAINTED_LOOKS` and add a `presetRow`. The order must match the enum. Add `app/previews/preview-<name in lowercase>.png` at 1046 x 420 pixels.
+- Logic Pro redraws small parts of the window at a time. The picture of a region must not depend on which part is drawn, or it flickers and shows seams when the user scrolls.
+- `sh fika.sh` runs the tests, builds the app, replaces the copy in Applications and opens it. `sh fika.sh log` only copies the drawing notes to `check/logic-notes.txt`.
