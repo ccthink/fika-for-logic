@@ -205,6 +205,15 @@ static void carveFigure(CGContextRef ctx, int kind, double tall, uint32_t varian
    }
 }
 
+// The painted part of a volume slider: a black line with a round thumb.
+static void drawWoodSlider(CGContextRef ctx, double x0, double x1, double y) {
+   if (x1 > x0) {
+      woodLine(ctx, (double[]){ x0 + 1.4, y, x1, y }, 2, 3);
+   }
+   plantFill(ctx, WOOD_INK, 1);
+   plantDot(ctx, x1, y, 5.5);
+}
+
 /**
  * Makes the wash over the window: the cheap warm paper of a booklet.
  * Row 0 is the top of the window. The size is that of createBloom.

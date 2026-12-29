@@ -9,6 +9,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 swiftc -parse-as-library -O -target arm64-apple-macos14 -import-objc-header bridge.h \
    -o "$app/Contents/MacOS/ISeeLogicPro" ISeeLogicPro.swift || exit 1
 cp ../theme/light-theme.dylib ../theme/PatrickHand.ttf ../theme/PatrickHand-LICENSE.txt ../theme/fika-switches.txt "$app/Contents/Resources/"
+# The preview pictures of the painted looks.
+cp previews/*.png "$app/Contents/Resources/" || exit 1
 # The strings files of each language, so that macOS shows the app in the user's language.
 for table in *.lproj; do
    if [ -d "$table" ]; then

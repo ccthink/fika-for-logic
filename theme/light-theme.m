@@ -2120,9 +2120,16 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
       CGRect device = deviceRect(rect);
       BOOL hasLine = fabs(CGRectGetMidY(line) - CGRectGetMidY(device)) <= 1 && line.origin.x < device.origin.x;
 
-      if (paintLook == LOOK_MEADOW) {
+      if (paintLook != LOOK_WATERCOLOR) {
+         CGFloat start = hasLine ? CGRectGetMinX(CGContextConvertRectToUserSpace(ctx, line)) : NSMidX(rect);
+
          CGContextSaveGState(ctx);
-         drawStemSlider(ctx, hasLine ? CGRectGetMinX(CGContextConvertRectToUserSpace(ctx, line)) : NSMidX(rect), NSMidX(rect), NSMidY(rect), 1);
+         if (paintLook == LOOK_CORDEL) {
+            CGContextSetLineCap(ctx, kCGLineCapRound);
+            drawWoodSlider(ctx, start, NSMidX(rect), NSMidY(rect));
+         } else {
+            drawStemSlider(ctx, start, NSMidX(rect), NSMidY(rect), 1);
+         }
          CGContextRestoreGState(ctx);
          return YES;
       }

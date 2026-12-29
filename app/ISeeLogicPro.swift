@@ -576,6 +576,27 @@ struct ContentView: View {
                          tint: tint, paint: paint, isClassic: isClassic, isStock: themeOff)
    }
 
+   /// The picture of the painted look, or nil for the plain looks, which MockStrip draws.
+   var lookPicture: NSImage? {
+      if themeOff || isClassic || paint <= 0 {
+         return nil
+      }
+      return Bundle.main.url(forResource: "preview-" + presetName.lowercased(), withExtension: "png")
+         .flatMap { (url) in return NSImage(contentsOf: url) }
+   }
+
+   @ViewBuilder var preview: some View {
+      if let picture = lookPicture {
+         Image(nsImage: picture)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.separator))
+      } else {
+         MockStrip(theme: theme)
+      }
+   }
+
    var previewLabel: String {
       if themeOff {
          return localized("Preview of Logic Pro tracks without the theme")
@@ -640,7 +661,7 @@ struct ContentView: View {
          .toolbar(removing: .sidebarToggle)
       } detail: {
          VStack(alignment: .leading, spacing: 18) {
-            MockStrip(theme: theme)
+            preview
                .accessibilityElement(children: .ignore)
                .accessibilityLabel(previewLabel)
             Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 12) {
