@@ -13,6 +13,10 @@ let CONTRAST_RANGE = TEXT_CONTRAST_MIN...TEXT_CONTRAST_MAX
 let PRESET_MATCH = 0.005
 let CUSTOM = "Custom"
 let FIKA = "Fika"
+// The looks that need paint. The theme reads the number as "look": 0 is watercolor, 1 is the meadow.
+let MEADOW = "Meadow"
+let LOOK_WATERCOLOR = 0
+let LOOK_MEADOW = 1
 let CLASSIC = "Classic"
 let STOCK = "Stock"
 // The Logic Pro 12 grays of a track row and a selected track row, which the classic mode uses.
@@ -535,6 +539,8 @@ struct ContentView: View {
    @AppStorage("tint") var storedTint = PAPER_TINT.stored
    /// The strength of the paint and paper, 0 to 1. The theme reads it as "paint".
    @AppStorage("paint") var paint = FIKA_PAINT
+   /// Which painted look the theme draws. It only counts when there is paint.
+   @AppStorage("look") var look = LOOK_WATERCOLOR
    @AppStorage("classic") var isClassic = false
    /// True when the Stock row is selected: Logic Pro starts without the theme, as Apple ships it.
    @AppStorage("themeOff") var themeOff = false
@@ -552,7 +558,7 @@ struct ContentView: View {
 
    var presetName: String {
       if paint > 0 {
-         return FIKA
+         return look == LOOK_MEADOW ? MEADOW : FIKA
       }
       let match = PRESETS.first { (p) in
          return abs(p.surfaceMax - surfaceMax) < PRESET_MATCH && abs(p.gamma - gamma) < PRESET_MATCH
@@ -592,13 +598,16 @@ struct ContentView: View {
          set: { (name) in
             themeOff = name == STOCK
             isClassic = name == CLASSIC
-            if name == FIKA && paint == 0 {
+            if name == FIKA || name == MEADOW {
+               look = name == MEADOW ? LOOK_MEADOW : LOOK_WATERCOLOR
+            }
+            if (name == FIKA || name == MEADOW) && paint == 0 {
                surfaceMax = FIKA_SURFACE
                gamma = FIKA_GAMMA
                contrast = FIKA_CONTRAST
                storedTint = PAPER_TINT.stored
                paint = FIKA_PAINT
-            } else if name != FIKA && name != CLASSIC && name != STOCK {
+            } else if name != FIKA && name != MEADOW && name != CLASSIC && name != STOCK {
                paint = 0
             }
             if let p = PRESETS.first(where: { (p) in return p.name == name }) {
@@ -615,6 +624,7 @@ struct ContentView: View {
       NavigationSplitView(columnVisibility: $columns) {
          List(selection: selection) {
             presetRow(name: FIKA, summary: "Paint on paper", fill: theme.tinted(surfaceMax)).tag(FIKA)
+            presetRow(name: MEADOW, summary: "Growing flowers", fill: Color(red: 0.62, green: 0.76, blue: 0.56)).tag(MEADOW)
             ForEach(PRESETS) { (p) in
                presetRow(name: p.name, summary: p.summary, fill: theme.tinted(p.surfaceMax)).tag(p.name)
             }

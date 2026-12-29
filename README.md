@@ -34,6 +34,8 @@ It has only been tested on one Mac, running macOS 27.2.1. The **Check for Update
 - Labels are handwritten, the background is paper, and grid lines are faint.
 - Region names are hidden in the Tracks area.
 
+The app has two painted looks. **Fika** is the watercolour one described here. **Meadow** turns each region into a row of flowers that grow with the sound, and the colour of the track picks the flower.
+
 Some parts, such as the Piano Roll and the Mixer, have only had a light recolouring.
 
 ## Remove it

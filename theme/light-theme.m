@@ -17,6 +17,7 @@
 #import <sys/mman.h>
 #import "gray-rule.h"
 #import "watercolor.h"
+#import "meadow.h"
 
 #define MAX_RANGES 256
 #define ADDRESS_MASK 0x0000ffffffffffffULL
@@ -84,6 +85,9 @@
 // Logic cuts a region this far outside the visible area. A cut end is not the end of the region.
 #define VIEW_MARGIN 100
 #define SWATCH_SCALE 0.45
+// How strongly waves and notes show among the plants.
+#define MEADOW_WAVE 0.30
+#define MEADOW_NOTE 0.72
 // The loudness that the strokes follow is kept in steps of this many points, for each row of regions.
 #define LOUD_STEP 2.0
 #define LOUD_SLOTS 4096
@@ -170,6 +174,9 @@ static CGFloat tint[3] = { 1, 1, 1 };
 static BOOL isTinted = NO;
 // The strength of the paint and paper of the Fika look. 0 gives the plain light theme.
 static double paintStrength = 0;
+// The looks that the launcher offers when there is paint. It stores the number as "look".
+enum { LOOK_WATERCOLOR, LOOK_MEADOW };
+static int paintLook = LOOK_WATERCOLOR;
 // The paper behind the tracks. The torn rim of a region gets it if Logic filled the region first.
 static const CGFloat TRACK_PAPER[4] = { 0.951, 0.935, 0.894, 1 };
 static const double SLIDER_PIGMENT[3] = { 0.86, 0.60, 0.46 };
@@ -1333,6 +1340,87 @@ static void noteLoudness(CGContextRef ctx, const CGRect *rects, size_t count, BO
    }
 }
 
+// Plants are drawn once for each height step and kept, because a full redraw needs hundreds.
+#define PLANT_STEP 3
+#define PLANT_STEPS 48
+#define PLANT_HALF 32
+#define PLANT_ROOM 8
+#define PLANT_FOOT 2
+#define PLANT_PIXELS 2
+
+/**
+ * Paints one plant from the kept pictures.
+ *
+ * @param ctx CGContextRef - the drawing context
+ * @param kind int - the kind of plant
+ * @param x double - the place of its foot
+ * @param ground double - the y of its foot
+ * @param tall double - its height in points
+ * @param variant uint32_t - which of the PLANT_VARIANTS
+ * @param up int - 1 if larger y is higher on the screen, else -1
+ */
+static void paintPlant(CGContextRef ctx, int kind, double x, double ground, double tall, uint32_t variant, int up) {
+   static CGImageRef kept[PLANT_KINDS][PLANT_VARIANTS][PLANT_STEPS + 1];
+   int step = (int)fmin(PLANT_STEPS, fmax(1, ceil(tall / PLANT_STEP)));
+   double size = step * PLANT_STEP, scale = tall / size;
+   CGImageRef *plant = &kept[kind][variant % PLANT_VARIANTS][step];
+
+   if (!*plant) {
+      CGContextRef page = CGBitmapContextCreate(NULL, PLANT_HALF * 2 * PLANT_PIXELS, (size_t)(size + PLANT_ROOM) * PLANT_PIXELS, 8, 0, srgbSpace, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+
+      if (!page) {
+         return;
+      }
+      CGContextScaleCTM(page, PLANT_PIXELS, PLANT_PIXELS);
+      CGContextTranslateCTM(page, PLANT_HALF, PLANT_FOOT);
+      growPlant(page, kind, size, variant);
+      *plant = CGBitmapContextCreateImage(page);
+      CGContextRelease(page);
+   }
+   CGContextSaveGState(ctx);
+   CGContextTranslateCTM(ctx, x, ground);
+   CGContextScaleCTM(ctx, scale, up * scale);
+   CGContextDrawImage(ctx, CGRectMake(-PLANT_HALF, -PLANT_FOOT, PLANT_HALF * 2, size + PLANT_ROOM), *plant);
+   CGContextRestoreGState(ctx);
+}
+
+// Whether larger y is higher on the screen (1) or lower (-1).
+static int upOf(CGContextRef ctx) {
+   return CGContextGetCTM(ctx).d < 0 ? -1 : 1;
+}
+
+/**
+ * Paints a region as a row of plants on a soft wash of its color.
+ *
+ * @param ctx CGContextRef - the drawing context
+ * @param box CGRect - the box of the region, which the paint never leaves
+ * @param rgb const double * - the color of the region
+ * @param pigment const double * - the pigment of that color
+ * @param swell const Swell * - the loudness along the region, or NULL
+ */
+static void paintMeadow(CGContextRef ctx, CGRect box, const double *rgb, const double *pigment, const Swell *swell) {
+   CGRect seen = CGContextGetClipBoundingBox(ctx);
+   int up = upOf(ctx);
+   double ground = up > 0 ? CGRectGetMinY(box) + 1.5 : CGRectGetMaxY(box) - 1.5;
+   CGFloat stops[8] = { pigment[0], pigment[1], pigment[2], 0.34 * paintStrength, pigment[0], pigment[1], pigment[2], 0.05 * paintStrength };
+   CGGradientRef wash = CGGradientCreateWithColorComponents(srgbSpace, stops, NULL, 2);
+
+   CGContextSaveGState(ctx);
+   CGContextSetAlpha(ctx, 1);
+   CGContextSetBlendMode(ctx, kCGBlendModeNormal);
+   CGContextSetLineDash(ctx, 0, NULL, 0);
+   CGContextClipToRect(ctx, box);
+   CGContextDrawLinearGradient(ctx, wash, CGPointMake(0, ground), CGPointMake(0, ground + up * box.size.height), 0);
+   CGGradientRelease(wash);
+   if (!CGRectIsEmpty(CGRectIntersection(box, seen))) {
+      plantRow(ctx, CGRectGetMinX(box), CGRectGetMaxX(box), ground, box.size.height, up, CGRectGetMinX(seen), CGRectGetMaxX(seen), plantFor(rgb), (int)lround(CGRectGetMinY(box)), swell, paintPlant);
+   }
+   CGContextRestoreGState(ctx);
+   CGPathRelease(lastShape);
+   lastShape = CGPathCreateMutable();
+   CGPathAddRect((CGMutablePathRef)lastShape, NULL, box);
+}
+
 /**
  * Draws a region path as a dab. Logic can fill and outline a region in one call or in two. A
  * fill becomes a dab, and the outline of that dab is then not drawn. If only the outline comes
@@ -1366,7 +1454,18 @@ static BOOL drawAsDab(CGContextRef ctx, CGPathDrawingMode mode, const CGFloat *f
       double rgb[3] = { fill[0], fill[1], fill[2] };
 
       toPigment(rgb, regionPigment);
-      if (isStroke) {
+      if (paintLook == LOOK_MEADOW) {
+         if (isStroke) {
+            // Logic has filled the region already, so paper goes over that first.
+            CGContextSaveGState(ctx);
+            CGContextSetRGBFillColor(ctx, TRACK_PAPER[0], TRACK_PAPER[1], TRACK_PAPER[2], 1);
+            CGContextBeginPath(ctx);
+            CGContextAddPath(ctx, path);
+            CGContextFillPath(ctx);
+            CGContextRestoreGState(ctx);
+         }
+         paintMeadow(ctx, box, rgb, regionPigment, swellOf(ctx, box));
+      } else if (isStroke) {
          paintDab(ctx, box, regionPigment, paintStrength * (isContentDark ? 1.15 : 2.3), tearOf(box), REGION_ROUND, fmin(STREAK_REACH, box.size.width * STREAK_WIDTH), path);
       } else {
          CGRect view = NSView.focusView ? NSView.focusView.visibleRect : CGRectZero;
@@ -1445,7 +1544,20 @@ static CGImageRef copyEnso(const uint8_t *px, size_t width, size_t height, size_
       }
    }
    trace("knob %zux%zu filled=%zu white=%.0f at %.1f,%.1f", width, height, filled, white / 255, white > 0 ? sumX / white : 0, white > 0 ? sumY / white : 0);
-   return createPaintImage(createEnso((int)width, (int)height, filled * 3 > width * height, white > 0, atan2(sumY, sumX)), width, height);
+   {
+      uint8_t *ring = createEnso((int)width, (int)height, filled * 3 > width * height, white > 0, atan2(sumY, sumX));
+
+      // In the meadow the ring is a stem and the dot is the yellow heart of a flower.
+      for (size_t i = 0; ring && paintLook == LOOK_MEADOW && i < width * height; i++) {
+         uint8_t *p = ring + i * 4;
+         BOOL isDot = p[0] > p[1] * 1.5;
+
+         p[0] = (uint8_t)(p[3] * (isDot ? 0.90 : 0.40));
+         p[1] = (uint8_t)(p[3] * (isDot ? 0.64 : 0.55));
+         p[2] = (uint8_t)(p[3] * (isDot ? 0.16 : 0.39));
+      }
+      return createPaintImage(ring, width, height);
+   }
 }
 
 /**
@@ -1958,7 +2070,13 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
             CGRect seal = CGRectMake(x - BUTTON_SEAL / 2, NSMidY(rect) - BUTTON_SEAL / 2, BUTTON_SEAL, BUTTON_SEAL);
 
             // Record is a red seal. The letter that follows inside it stays white.
-            paintDab(ctx, seal, SEAL_PIGMENT, 1.5, 1.6, 4, 0, NULL);
+            if (paintLook == LOOK_MEADOW) {
+               CGContextSaveGState(ctx);
+               drawLadybird(ctx, x, NSMidY(rect), BUTTON_SEAL / 2, upOf(ctx));
+               CGContextRestoreGState(ctx);
+            } else {
+               paintDab(ctx, seal, SEAL_PIGMENT, 1.5, 1.6, 4, 0, NULL);
+            }
             coloredBevel = deviceRect(seal);
             isOnBevel = YES;
             return YES;
@@ -1974,6 +2092,13 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
       // A swatch of the brush in the color of the track. It takes the place of the glyph.
       CGFloat high = fmin(28, fmin(rect.size.width, rect.size.height) * 1.1), wide = high * 1.3;
 
+      if (paintLook == LOOK_MEADOW) {
+         int up = upOf(ctx);
+
+         high = fmin(38, fmin(rect.size.width, rect.size.height) * 1.3);
+         paintPlant(ctx, plantFor(rgb), NSMidX(rect), NSMidY(rect) - up * high / 2, high, 1, up);
+         return YES;
+      }
       toPigment(rgb, pigment);
       paintStroke(ctx, CGRectMake(NSMidX(rect) - wide / 2, NSMidY(rect) - high / 2, wide, high), pigment, 1.15, SWATCH_SCALE, YES, YES, NULL);
       return YES;
@@ -1986,8 +2111,15 @@ static BOOL paintControl(NSImageRep *rep, NSRect rect) {
       }
    } else if (objc_getAssociatedObject(rep, &dropKey)) {
       CGRect device = deviceRect(rect);
+      BOOL hasLine = fabs(CGRectGetMidY(line) - CGRectGetMidY(device)) <= 1 && line.origin.x < device.origin.x;
 
-      if (fabs(CGRectGetMidY(line) - CGRectGetMidY(device)) <= 1 && line.origin.x < device.origin.x) {
+      if (paintLook == LOOK_MEADOW) {
+         CGContextSaveGState(ctx);
+         drawStemSlider(ctx, hasLine ? CGRectGetMinX(CGContextConvertRectToUserSpace(ctx, line)) : NSMidX(rect), NSMidX(rect), NSMidY(rect), 1);
+         CGContextRestoreGState(ctx);
+         return YES;
+      }
+      if (hasLine) {
          CGRect start = CGContextConvertRectToUserSpace(ctx, line);
          CGFloat x = CGRectGetMinX(start) + 1, half = rect.size.height * STROKE_HALF + 0.8;
 
@@ -2282,10 +2414,17 @@ static void interposeStrokeColor(CGContextRef ctx, CGColorRef color) {
  * @param count size_t - the number of rectangles
  * @param fill CGColorRef - the fill color that Logic chose
  */
-static void fillInRegion(CGContextRef ctx, const CGRect *rects, size_t count, CGColorRef fill) {
+static void fillInRegion(CGContextRef ctx, const CGRect *rects, size_t count, CGColorRef fill, BOOL isWave) {
    BOOL isLight = useInk && isLightColor(fill);
 
+   // The height of the plants already shows how hard the notes are played.
+   if (paintLook == LOOK_MEADOW && !isLight) {
+      return;
+   }
    CGContextSaveGState(ctx);
+   if (paintLook == LOOK_MEADOW) {
+      CGContextSetAlpha(ctx, isWave ? MEADOW_WAVE : MEADOW_NOTE);
+   }
    if (isLight) {
       CGColorRef ink = createRegionInk(CGColorGetAlpha(fill));
 
@@ -2340,7 +2479,7 @@ static void interposeFillRect(CGContextRef ctx, CGRect rect) {
       return;
    }
    if (isRegionPass(ctx) && fill && isInRegionCode()) {
-      fillInRegion(ctx, &rect, 1, fill);
+      fillInRegion(ctx, &rect, 1, fill, NO);
       return;
    }
    if (thin <= HAIRLINE_MAX && useLines && length >= HAIRLINE_LENGTH) {
@@ -2383,7 +2522,7 @@ static void interposeFillRects(CGContextRef ctx, const CGRect *rects, size_t cou
          if (isWave || (!isLightColor(fill) && isCalledBy("DrawMatrixNotes", 3))) {
             noteLoudness(ctx, rects, count, !isWave);
          }
-         fillInRegion(ctx, rects, count, fill);
+         fillInRegion(ctx, rects, count, fill, isWave);
          return;
       }
       if (thin <= HAIRLINE_MAX && useLines && length >= 10 && isCalledBy("DrawTracksGrid", 6)) {
@@ -2893,7 +3032,7 @@ static void layPaper(NSWindow *window) {
    dispatch_once(&once, ^{
       CGImageRef tile = createPaintImage(createGrain(paintStrength), GRAIN_SIZE, GRAIN_SIZE);
 
-      bloom = createPaintImage(createBloom(paintStrength), BLOOM_WIDTH, BLOOM_HEIGHT);
+      bloom = createPaintImage(paintLook == LOOK_MEADOW ? createSky(paintStrength) : createBloom(paintStrength), BLOOM_WIDTH, BLOOM_HEIGHT);
       if (tile) {
          grain = [NSColor colorWithPatternImage:[[NSImage alloc] initWithCGImage:tile size:NSMakeSize(GRAIN_POINTS, GRAIN_POINTS)]];
          CGImageRelease(tile);
@@ -3422,6 +3561,7 @@ __attribute__((constructor)) static void start(void) {
    accentDarken = ACCENT_DARKEN * pow(surfaceMax, ACCENT_SURFACE_POWER);
    readTint();
    paintStrength = readSetting("LP_PAINT", @"paint", FIKA_PAINT, 0, 1);
+   paintLook = (int)readSetting("LP_LOOK", @"look", LOOK_WATERCOLOR, LOOK_WATERCOLOR, LOOK_MEADOW);
    // The ink is brown, so each mapped gray needs three components.
    isTinted = isTinted || paintStrength > 0;
    srgbSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
@@ -3495,7 +3635,7 @@ __attribute__((constructor)) static void start(void) {
       if (regionDrawStart && dladdr((const void *)regionDrawStart, &info)) {
          loadSymbols(info.dli_fbase);
       }
-      trace("symbols %zu", symbolCount);
+      trace("symbols %zu look %d", symbolCount, paintLook);
       loadHandFont();
       readSwitches();
       objc_setExceptionPreprocessor(noteException);
