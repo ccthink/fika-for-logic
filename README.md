@@ -32,6 +32,10 @@ Regions are strokes of a calligraphy brush, and track icons are swatches of pain
 
 ![Four tracks painted as red, blue, yellow and green brush strokes on paper](app/previews/preview-fika.png)
 
+![Logic Pro with a red and an olive brush stroke in place of its regions](docs/fika-in-logic.jpg)
+
+*Fika in Logic Pro, a real screenshot. The strokes swell where the notes are played harder.*
+
 ### Meadow
 
 Regions are rows of flowers. A ladybird sits on an armed track, and volume sliders are stems.
@@ -44,7 +48,7 @@ Regions are black figures, like the woodcuts on Brazilian cordel booklets.
 
 ![Four tracks drawn as black woodcut fires, birds, kites and cacti](app/previews/preview-cordel.png)
 
-*These three are the preview pictures from the app, drawn with its own brush and made-up sounds. They aren't screenshots of Logic Pro.*
+*The pictures of four tracks (Drums, Bass, Keys and Strings) are the app's previews, drawn with its own brush and made-up sounds. They aren't screenshots of Logic Pro.*
 
 ## Change the pictures
 
