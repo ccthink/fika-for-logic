@@ -30,8 +30,6 @@ It has only been tested on one Mac, running macOS 27.2.1. The **Check for Update
 
 Regions are strokes of a calligraphy brush, and track icons are swatches of paint.
 
-![Four tracks painted as red, blue, yellow and green brush strokes on paper](app/previews/preview-fika.png)
-
 ![Logic Pro with a red and an olive brush stroke in place of its regions](docs/fika-in-logic.jpg)
 
 *Fika in Logic Pro, a real screenshot. The strokes swell where the notes are played harder.*
@@ -48,7 +46,7 @@ Regions are black figures, like the woodcuts on Brazilian cordel booklets.
 
 ![Four tracks drawn as black woodcut fires, birds, kites and cacti](app/previews/preview-cordel.png)
 
-*The pictures of four tracks (Drums, Bass, Keys and Strings) are the app's previews, drawn with its own brush and made-up sounds. They aren't screenshots of Logic Pro.*
+*The Meadow and Cordel pictures here are the app's previews, drawn with its own brush and made-up sounds. They aren't screenshots of Logic Pro.*
 
 ## Change the pictures
 
@@ -155,24 +153,6 @@ or my Mac's security settings. If it can't be fixed safely, say so.
 ```
 
 If you make something you like, you're welcome to share it. Keep the `LICENSE` file with it, so that Karl Metum's original work is credited.
-
-## Build it yourself
-
-You need the Xcode Command Line Tools (`xcode-select --install`). Then, from this folder:
-
-```sh
-sh fika.sh
-```
-
-This runs the tests, builds the app, copies it to Applications and opens it.
-
-You can switch parts off by adding lines to `theme/fika-switches.txt` before you build:
-
-- `no swell` keeps the strokes even
-- `show names` brings back the region names
-- `no paper`, `no hand`, `no ink` and `no lines` leave out the paper, the handwriting, the dark ink and the faint lines
-
-The brush is in `theme/watercolor.h`, the flowers are in `theme/meadow.h`, the woodcuts are in `theme/cordel.h`, and the code that puts it into Logic Pro is in `theme/light-theme.m`. `AGENTS.md` describes the original project's code.
 
 ## Credits
 

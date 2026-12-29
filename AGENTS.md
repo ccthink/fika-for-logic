@@ -117,3 +117,5 @@ Color data comes from `*Mapping.plist` asset sets and `.car` catalogs inside the
 - In `app/ISeeLogicPro.swift`, add the name to `PAINTED_LOOKS` and add a `presetRow`. The order must match the enum. Add `app/previews/preview-<name in lowercase>.png` at 1046 x 420 pixels.
 - Logic Pro redraws small parts of the window at a time. The picture of a region must not depend on which part is drawn, or it flickers and shows seams when the user scrolls.
 - `sh fika.sh` runs the tests, builds the app, replaces the copy in Applications and opens it. `sh fika.sh log` only copies the drawing notes to `check/logic-notes.txt`.
+- The build needs the Xcode Command Line Tools. If they are missing, the user can install them with `xcode-select --install`.
+- To switch a part off, add a line to `theme/fika-switches.txt` before the build. `no swell` keeps the strokes even. `show names` brings back the region names. `no paper`, `no hand`, `no ink` and `no lines` leave out the paper, the handwriting, the dark ink and the faint lines.
