@@ -2,6 +2,10 @@
 
 Three hand-made looks for Logic Pro on the Mac: watercolour, a flower meadow and Brazilian-style woodcuts. They swap the dark, computer-ish interface for paper, pictures and handwriting.
 
+![Logic Pro with a row of poppies and a row of daisies in place of its regions](docs/meadow-in-logic.jpg)
+
+*Meadow in Logic Pro, a real screenshot.*
+
 # ⬇️ [Download Fika for Logic](https://github.com/ccthink/fika-for-logic/raw/main/download/Fika.for.Logic.zip)
 
 **You don't need to know any code.** Click the link above and ignore the list of files on this page.
@@ -40,7 +44,7 @@ Regions are black figures, like the woodcuts on Brazilian cordel booklets.
 
 ![Four tracks drawn as black woodcut fires, birds, kites and cacti](app/previews/preview-cordel.png)
 
-*These are the preview pictures from the app, drawn with its own brush and made-up sounds. They aren't screenshots of Logic Pro.*
+*These three are the preview pictures from the app, drawn with its own brush and made-up sounds. They aren't screenshots of Logic Pro.*
 
 ## Change the pictures
 
