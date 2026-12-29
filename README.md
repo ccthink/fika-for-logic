@@ -87,11 +87,17 @@ The app starts Logic Pro with a small library loaded into it. The library change
 
 ## Make your own design
 
-Please do! You could paint a coral reef, a night sky or your nan's wallpaper. You don't need to be a programmer, as long as you have an AI coding tool that can open a folder on your Mac and run commands, such as Claude Code or Codex.
+Please do! You could paint a coral reef, a night sky or your nan's wallpaper. You don't need to know any code: you describe what you'd like, and an AI app does the building.
 
-1. On this page, click **Code > Download ZIP** and open it. This is the source code, which is different from the app download above.
-2. Keep a copy of the Fika app you have now, because building a new one replaces it in Applications.
-3. Open the folder in your AI tool and paste in one of these prompts. Change the parts in [brackets].
+**What you need:** the Claude or ChatGPT app on your Mac. You may need a paid plan. At the time of writing (December 2026), Claude needs one for this, while ChatGPT includes a small amount for free.
+
+1. **Get the app.** Download [Claude](https://claude.com/download) or [ChatGPT](https://chatgpt.com/download), then open it and sign in.
+2. **Get the Fika files.** At the top of this page, click the green **Code** button, then **Download ZIP**. Open the zip in your Downloads folder. (This is a different download from the app itself.)
+3. **Keep a spare.** In your Applications folder, right-click Fika for Logic and choose **Duplicate**, because your new version will replace the original.
+4. **Show the AI the folder.** In Claude, click **Code** and choose **Local**. In ChatGPT, choose **Codex**. Then open the folder you just downloaded.
+5. **Paste in a prompt** from below. Change the parts in [brackets] to what you want.
+
+The AI will ask before it does certain things, and may need to install Apple's free developer tools the first time. If you're not sure about something, ask it to explain.
 
 It will probably take a few rounds. Screenshots help a lot, so send one each time and say what looks wrong. Test on a copy of a project.
 
